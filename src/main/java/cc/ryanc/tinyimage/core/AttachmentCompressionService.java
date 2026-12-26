@@ -11,11 +11,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -221,43 +223,66 @@ public class AttachmentCompressionService {
         return verifyUnchanged(sourceFile, originalSize)
                 .then(contentStore.createBackup(sourceFile))
                 .flatMap(backup -> {
+                    var innerOwned = new AtomicBoolean(false);
                     Mono<java.util.Optional<OriginalBackupStore.StoredBackup>> stashMono = backupOriginal
                             ? originalBackupStore.save(recordName, backup).map(java.util.Optional::of)
                             : Mono.just(java.util.Optional.empty());
                     return stashMono
                             .flatMap(storedBackupOpt -> {
+                                innerOwned.set(true);
                                 var storedBackup = storedBackupOpt.orElse(null);
+                                var replaced = new AtomicBoolean(false);
+                                var committed = new AtomicBoolean(false);
+                                var rolledBack = new AtomicBoolean(false);
                                 var commit = contentStore
                                         .replaceFile(sourceFile, result.compressedFile())
-                                        .then(updateAttachmentCompressed(
+                                        .doOnSuccess(ignored -> replaced.set(true))
+                                        .then(Mono.defer(() -> updateAttachmentCompressed(
                                                 attachmentName,
                                                 providerId,
                                                 sourceFile,
                                                 originalSize,
                                                 compressedSize,
                                                 finishedAt,
-                                                result.resized()));
-                                return commit.onErrorResume(error -> contentStore
-                                                .restoreBackup(sourceFile, backup)
-                                                .onErrorResume(restoreError -> {
-                                                    log.error(
-                                                            "Failed to roll back attachment file after metadata update failure",
-                                                            restoreError);
-                                                    return Mono.empty();
-                                                })
-                                                .then(
-                                                        storedBackup == null
-                                                                ? Mono.empty()
-                                                                : originalBackupStore
-                                                                        .delete(storedBackup.fileName())
-                                                                        .onErrorResume(ignored -> Mono.empty()))
-                                                .then(Mono.error(error)))
-                                        .then(contentStore
+                                                result.resized())))
+                                        .doOnSuccess(ignored -> committed.set(true));
+                                return commit.onErrorResume(error -> {
+                                            if (rolledBack.compareAndSet(false, true)) {
+                                                return rollbackCompression(sourceFile, backup, storedBackup)
+                                                        .then(Mono.error(error));
+                                            }
+                                            return Mono.error(error);
+                                        })
+                                        .then(Mono.defer(() -> contentStore
                                                 .invalidateDerivedAssets(sourceFile)
-                                                .onErrorResume(ignored -> Mono.empty()))
-                                        .thenReturn(storedBackupOpt);
+                                                .onErrorResume(ignored -> Mono.empty())))
+                                        .thenReturn(storedBackupOpt)
+                                        .doFinally(signal -> {
+                                            if (signal == SignalType.CANCEL
+                                                    && replaced.get()
+                                                    && !committed.get()
+                                                    && rolledBack.compareAndSet(false, true)) {
+                                                log.warn(
+                                                        "Compression for {} was cancelled after replacing file; rolling back",
+                                                        attachmentName);
+                                                rollbackCompression(sourceFile, backup, storedBackup)
+                                                        .doFinally(ignored -> contentStore.deleteQuietly(backup))
+                                                        .subscribe();
+                                            } else {
+                                                contentStore.deleteQuietly(backup);
+                                            }
+                                        });
                             })
-                            .doFinally(signal -> contentStore.deleteQuietly(backup));
+                            .doOnError(ignored -> {
+                                if (!innerOwned.get()) {
+                                    contentStore.deleteQuietly(backup);
+                                }
+                            })
+                            .doOnCancel(() -> {
+                                if (!innerOwned.get()) {
+                                    contentStore.deleteQuietly(backup);
+                                }
+                            });
                 })
                 .flatMap(storedBackupOpt -> recordStore
                         .markCompressed(
@@ -282,6 +307,19 @@ public class AttachmentCompressionService {
                             return Mono.empty();
                         }))
                 .then();
+    }
+
+    private Mono<Void> rollbackCompression(
+            Path sourceFile, Path backup, OriginalBackupStore.@Nullable StoredBackup storedBackup) {
+        return contentStore
+                .restoreBackup(sourceFile, backup)
+                .onErrorResume(restoreError -> {
+                    log.error("Failed to roll back attachment file after compression failure", restoreError);
+                    return Mono.empty();
+                })
+                .then(Mono.defer(() -> storedBackup == null
+                        ? Mono.empty()
+                        : originalBackupStore.delete(storedBackup.fileName()).onErrorResume(ignored -> Mono.empty())));
     }
 
     private Mono<Void> verifyUnchanged(Path sourceFile, long expectedSize) {

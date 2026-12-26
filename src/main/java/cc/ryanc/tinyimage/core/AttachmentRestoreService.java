@@ -8,12 +8,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -156,24 +158,56 @@ public class AttachmentRestoreService {
                                             .flatMap(target -> contentStore
                                                     .createBackup(target)
                                                     .flatMap(rollbackCopy -> {
+                                                        var replaced = new AtomicBoolean(false);
+                                                        var committed = new AtomicBoolean(false);
+                                                        var rolledBack = new AtomicBoolean(false);
                                                         var commit = contentStore
                                                                 .replaceFile(target, backupPath)
-                                                                .then(updateAttachmentRestored(
-                                                                        attachmentName, target, backupSize));
-                                                        return commit.onErrorResume(error -> contentStore
-                                                                        .restoreBackup(target, rollbackCopy)
-                                                                        .onErrorResume(restoreError -> {
-                                                                            log.error(
-                                                                                    "Failed to roll back attachment during restore",
-                                                                                    restoreError);
-                                                                            return Mono.empty();
-                                                                        })
-                                                                        .then(Mono.error(error)))
-                                                                .then(contentStore
+                                                                .doOnSuccess(ignored -> replaced.set(true))
+                                                                .then(Mono.defer(() -> updateAttachmentRestored(
+                                                                        attachmentName, target, backupSize)))
+                                                                .doOnSuccess(ignored -> committed.set(true));
+                                                        return commit.onErrorResume(error -> {
+                                                                    if (rolledBack.compareAndSet(false, true)) {
+                                                                        return contentStore
+                                                                                .restoreBackup(target, rollbackCopy)
+                                                                                .onErrorResume(restoreError -> {
+                                                                                    log.error(
+                                                                                            "Failed to roll back attachment during restore",
+                                                                                            restoreError);
+                                                                                    return Mono.empty();
+                                                                                })
+                                                                                .then(Mono.error(error));
+                                                                    }
+                                                                    return Mono.error(error);
+                                                                })
+                                                                .then(Mono.defer(() -> contentStore
                                                                         .invalidateDerivedAssets(target)
-                                                                        .onErrorResume(ignored -> Mono.empty()))
-                                                                .doFinally(signal ->
-                                                                        contentStore.deleteQuietly(rollbackCopy));
+                                                                        .onErrorResume(ignored -> Mono.empty())))
+                                                                .doFinally(signal -> {
+                                                                    if (signal == SignalType.CANCEL
+                                                                            && replaced.get()
+                                                                            && !committed.get()
+                                                                            && rolledBack.compareAndSet(false, true)) {
+                                                                        log.warn(
+                                                                                "Restore for {} was cancelled after replacing file; rolling back",
+                                                                                attachmentName);
+                                                                        contentStore
+                                                                                .restoreBackup(target, rollbackCopy)
+                                                                                .onErrorResume(restoreError -> {
+                                                                                    log.error(
+                                                                                            "Failed to roll back cancelled restore",
+                                                                                            restoreError);
+                                                                                    return Mono.empty();
+                                                                                })
+                                                                                .doFinally(ignored ->
+                                                                                        contentStore.deleteQuietly(
+                                                                                                rollbackCopy))
+                                                                                .subscribe();
+                                                                    } else {
+                                                                        contentStore.deleteQuietly(rollbackCopy);
+                                                                    }
+                                                                });
                                                     }));
                                 })
                                 .then(Mono.defer(() -> originalBackupStore
@@ -212,7 +246,7 @@ public class AttachmentRestoreService {
                         latest.setSpec(new Attachment.AttachmentSpec());
                     }
                     latest.getSpec().setSize(restoredSize);
-                    AttachmentMetadata.clear(latest);
+                    AttachmentMetadata.markRestored(latest);
                     return Mono.just(latest);
                 })
                 .switchIfEmpty(Mono.error(new CompressionException(

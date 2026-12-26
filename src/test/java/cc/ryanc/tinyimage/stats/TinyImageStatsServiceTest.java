@@ -51,6 +51,9 @@ class TinyImageStatsServiceTest {
         settings = new TinyImageSettings();
         settings.setProvider("tinypng");
         settings.setAutoCompress(true);
+        settings.setBackupRetentionDays(30);
+        settings.setExcludedPolicyNames(List.of("policy-skip"));
+        settings.setExcludedGroupNames(List.of("group-raw"));
         settings.setMaxConcurrency(2);
     }
 
@@ -69,7 +72,7 @@ class TinyImageStatsServiceTest {
                 .thenReturn(
                         Mono.just(new CompressionJobService.Resolution(settings, provider, ProviderHealth.ready())));
         when(jobService.computeLibraryCoverage(settings, provider))
-                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(10, 4)));
+                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(10, 6, 3)));
 
         var month = YearMonth.now(ZoneOffset.UTC).toString();
         var now = Instant.now();
@@ -110,8 +113,12 @@ class TinyImageStatsServiceTest {
         assertThat(stats.runningCount()).isEqualTo(1);
         assertThat(stats.backupCount()).isEqualTo(2);
         assertThat(stats.backupTotalBytes()).isEqualTo(3000);
+        assertThat(stats.backupRetentionDays()).isEqualTo(30);
+        assertThat(stats.excludedPolicyNames()).containsExactly("policy-skip");
+        assertThat(stats.excludedGroupNames()).containsExactly("group-raw");
         assertThat(stats.eligibleLibraryCount()).isEqualTo(10);
-        assertThat(stats.unprocessedLibraryCount()).isEqualTo(4);
+        assertThat(stats.optimizedLibraryCount()).isEqualTo(6);
+        assertThat(stats.unprocessedLibraryCount()).isEqualTo(3);
         assertThat(stats.savedBytes()).isEqualTo(1400);
         assertThat(stats.averageSavedPercent()).isEqualTo(46.67);
         assertThat(stats.monthUsageCount()).isEqualTo(3);
@@ -161,7 +168,7 @@ class TinyImageStatsServiceTest {
                 .thenReturn(Mono.just(new CompressionJobService.Resolution(
                         settings, null, ProviderHealth.of(ConfigurationStatus.PROVIDER_UNAVAILABLE))));
         when(jobService.computeLibraryCoverage(settings, null))
-                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(0, 0)));
+                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(0, 0, 0)));
         when(recordStore.listAll()).thenReturn(Flux.empty());
 
         var stats = service.getStats(null).block();

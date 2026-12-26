@@ -56,9 +56,11 @@ describe('tinyimage utils', () => {
     const compressed = makeAttachment({
       metadata: {
         name: 'att-2',
+        labels: {
+          'tinyimage.halo.run/status': 'compressed',
+        },
         annotations: {
           'storage.halo.run/local-relative-path': 'images/a.png',
-          'tinyimage.halo.run/status': 'compressed',
         },
       },
     })
@@ -67,14 +69,30 @@ describe('tinyimage utils', () => {
     const failed = makeAttachment({
       metadata: {
         name: 'att-3',
+        labels: {
+          'tinyimage.halo.run/status': 'failed',
+        },
         annotations: {
           'storage.halo.run/local-relative-path': 'images/a.png',
-          'tinyimage.halo.run/status': 'failed',
         },
       },
     })
     expect(isCompressibleAttachment(failed)).toBe(true)
     expect(isRetryableAttachment(failed)).toBe(true)
+
+    const restored = makeAttachment({
+      metadata: {
+        name: 'att-4',
+        labels: {
+          'tinyimage.halo.run/status': 'restored',
+        },
+        annotations: {
+          'storage.halo.run/local-relative-path': 'images/a.png',
+        },
+      },
+    })
+    expect(isCompressibleAttachment(restored)).toBe(true)
+    expect(isRetryableAttachment(restored)).toBe(true)
   })
 
   it('formats sizes, percentages, and enqueue feedback accurately', () => {

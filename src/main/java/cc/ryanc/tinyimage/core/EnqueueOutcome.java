@@ -7,6 +7,7 @@ public enum EnqueueOutcome {
     UNSUPPORTED_MEDIA_TYPE,
     STORAGE_UNSUPPORTED,
     BELOW_MIN_SIZE,
+    EXCLUDED,
     NOT_FOUND,
     NOT_CONFIGURED,
     DISABLED

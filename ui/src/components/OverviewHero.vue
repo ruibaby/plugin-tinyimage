@@ -14,9 +14,7 @@ const emit = defineEmits<{
   openTrash: []
 }>()
 
-const optimizedCount = computed(() =>
-  Math.max(0, props.stats.eligibleLibraryCount - props.stats.unprocessedLibraryCount),
-)
+const optimizedCount = computed(() => Math.max(0, props.stats.optimizedLibraryCount ?? 0))
 
 const coveragePercent = computed(() => {
   if (props.stats.eligibleLibraryCount <= 0) {
@@ -57,11 +55,22 @@ const providerStatus = computed(() => {
 })
 
 const policyChips = computed(() => {
+  const backupChip = !props.stats.backupOriginal
+    ? '原图回收站：关'
+    : props.stats.backupRetentionDays > 0
+      ? `回收站保留 ${props.stats.backupRetentionDays} 天`
+      : '回收站：永久保留'
   const chips: string[] = [
     props.stats.autoCompress ? '自动压缩：开' : '自动压缩：关',
-    props.stats.backupOriginal ? '原图回收站：开' : '原图回收站：关',
+    backupChip,
     `并发 ${props.stats.maxConcurrency}`,
   ]
+  if (props.stats.excludedPolicyNames.length > 0) {
+    chips.push(`排除策略 ${props.stats.excludedPolicyNames.length}`)
+  }
+  if (props.stats.excludedGroupNames.length > 0) {
+    chips.push(`排除分组 ${props.stats.excludedGroupNames.length}`)
+  }
   if (props.stats.resizeEnabled && (props.stats.maxWidth || props.stats.maxHeight)) {
     const w = props.stats.maxWidth ? `${props.stats.maxWidth}` : '不限'
     const h = props.stats.maxHeight ? `${props.stats.maxHeight}` : '不限'
@@ -89,7 +98,7 @@ const policyChips = computed(() => {
               / {{ stats.eligibleLibraryCount }} 张 · {{ formatPercent(coveragePercent) }}
             </span>
           </template>
-          <span v-else>暂无可压缩本地图片</span>
+          <span v-else>暂无可压缩本地图片（仅支持本地存储策略）</span>
         </span>
       </div>
 

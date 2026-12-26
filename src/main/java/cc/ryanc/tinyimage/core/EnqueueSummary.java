@@ -14,7 +14,7 @@ public record EnqueueSummary(int total, int queued, int skipped, int unsupported
                 case QUEUED -> queued++;
                 case UNSUPPORTED_MEDIA_TYPE, STORAGE_UNSUPPORTED -> unsupported++;
                 case NOT_FOUND -> notFound++;
-                case IN_PROGRESS, ALREADY_PROCESSED, BELOW_MIN_SIZE, NOT_CONFIGURED, DISABLED -> skipped++;
+                case IN_PROGRESS, ALREADY_PROCESSED, BELOW_MIN_SIZE, EXCLUDED, NOT_CONFIGURED, DISABLED -> skipped++;
             }
         }
         return new EnqueueSummary(outcomes.size(), queued, skipped, unsupported, notFound);

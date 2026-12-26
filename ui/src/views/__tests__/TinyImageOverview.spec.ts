@@ -93,6 +93,9 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     availableProviders: [],
     autoCompress: true,
     backupOriginal: true,
+    backupRetentionDays: 30,
+    excludedPolicyNames: ['local-archive'],
+    excludedGroupNames: ['raw-originals', 'wallpapers'],
     maxConcurrency: 2,
     minFileSizeKb: 50,
     enabledMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
@@ -112,6 +115,7 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     backupCount: 2,
     backupTotalBytes: 3 * 1024 * 1024,
     eligibleLibraryCount: 20,
+    optimizedLibraryCount: 8,
     unprocessedLibraryCount: 12,
     savedBytes: 4 * 1024 * 1024,
     compressedOriginalBytes: 8 * 1024 * 1024,
@@ -243,6 +247,9 @@ describe('TinyImageOverview', () => {
     expect(wrapper.text()).toContain('TinyPNG 月度额度')
     expect(wrapper.text()).toContain('已配置')
     expect(wrapper.text()).toContain('缩放 ≤2048×2048')
+    expect(wrapper.text()).toContain('回收站保留 30 天')
+    expect(wrapper.text()).toContain('排除策略 1')
+    expect(wrapper.text()).toContain('排除分组 2')
     expect(wrapper.text()).toContain('hero.png')
     expect(wrapper.text()).toContain('已缩放')
     expect(wrapper.text()).toContain('broken.jpg')

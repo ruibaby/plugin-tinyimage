@@ -14,17 +14,25 @@ public class TinyImageSettings {
 
     public static final List<String> DEFAULT_MEDIA_TYPES = List.of("image/png", "image/jpeg", "image/webp");
 
+    public static final int DEFAULT_BACKUP_RETENTION_DAYS = 30;
+
     private String provider = "tinypng";
 
     private boolean autoCompress = true;
 
     private boolean backupOriginal = true;
 
+    private int backupRetentionDays = DEFAULT_BACKUP_RETENTION_DAYS;
+
     private int maxConcurrency = 2;
 
     private List<String> enabledMediaTypes = DEFAULT_MEDIA_TYPES;
 
     private long minFileSizeKb = 0;
+
+    private List<String> excludedPolicyNames = List.of();
+
+    private List<String> excludedGroupNames = List.of();
 
     private boolean resizeEnabled = false;
 
@@ -58,6 +66,38 @@ public class TinyImageSettings {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
+    public Set<String> normalizedExcludedPolicyNames() {
+        return normalizeNameList(excludedPolicyNames);
+    }
+
+    public Set<String> normalizedExcludedGroupNames() {
+        return normalizeNameList(excludedGroupNames);
+    }
+
+    public boolean isPolicyExcluded(@Nullable String policyName) {
+        if (policyName == null || policyName.isBlank()) {
+            return false;
+        }
+        return normalizedExcludedPolicyNames().contains(policyName.trim());
+    }
+
+    public boolean isGroupExcluded(@Nullable String groupName) {
+        if (groupName == null || groupName.isBlank()) {
+            return false;
+        }
+        return normalizedExcludedGroupNames().contains(groupName.trim());
+    }
+
+    private static Set<String> normalizeNameList(@Nullable List<String> names) {
+        if (names == null || names.isEmpty()) {
+            return Set.of();
+        }
+        return names.stream()
+                .filter(item -> item != null && !item.isBlank())
+                .map(String::trim)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
     public CompressionOptions toCompressionOptions() {
         Integer width = resizeEnabled && maxWidth != null && maxWidth > 0 ? maxWidth : null;
         Integer height = resizeEnabled && maxHeight != null && maxHeight > 0 ? maxHeight : null;
@@ -75,9 +115,12 @@ public class TinyImageSettings {
         var settings = new TinyImageSettings();
         settings.setAutoCompress(false);
         settings.setBackupOriginal(true);
+        settings.setBackupRetentionDays(DEFAULT_BACKUP_RETENTION_DAYS);
         settings.setMaxConcurrency(2);
         settings.setEnabledMediaTypes(DEFAULT_MEDIA_TYPES);
         settings.setMinFileSizeKb(0);
+        settings.setExcludedPolicyNames(List.of());
+        settings.setExcludedGroupNames(List.of());
         settings.setResizeEnabled(false);
         settings.setPreserveMetadata(List.of());
         return settings;

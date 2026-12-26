@@ -57,7 +57,8 @@ class AttachmentAutoCompressionTriggerTest {
     @Test
     void skipsAlreadyCompressedAttachmentOnAdd() {
         var att = attachment("att-2", "image/png");
-        att.getMetadata().getAnnotations().put(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_COMPRESSED);
+        att.getMetadata().setLabels(new HashMap<>());
+        att.getMetadata().getLabels().put(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_COMPRESSED);
         when(contentStore.supports(att)).thenReturn(true);
 
         trigger.onAdd(att);

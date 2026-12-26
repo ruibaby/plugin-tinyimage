@@ -22,6 +22,7 @@ public final class CompressionErrorCodes {
     public static final String PATH_UNSAFE = "path_unsafe";
     public static final String STORAGE_UNSUPPORTED = "storage_unsupported";
     public static final String FILE_IO = "file_io";
+    public static final String DISK_SPACE_LOW = "disk_space_low";
     public static final String ATTACHMENT_CHANGED = "attachment_changed";
     public static final String ATTACHMENT_NOT_FOUND = "attachment_not_found";
     public static final String BACKUP_NOT_FOUND = "backup_not_found";

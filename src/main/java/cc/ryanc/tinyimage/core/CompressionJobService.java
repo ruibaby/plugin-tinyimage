@@ -1,6 +1,12 @@
 package cc.ryanc.tinyimage.core;
 
+import static run.halo.app.extension.index.query.Queries.greaterThan;
+import static run.halo.app.extension.index.query.Queries.in;
 import static run.halo.app.extension.index.query.Queries.isNull;
+import static run.halo.app.extension.index.query.Queries.labelExists;
+import static run.halo.app.extension.index.query.Queries.labelIn;
+import static run.halo.app.extension.index.query.Queries.not;
+import static run.halo.app.extension.index.query.Queries.or;
 
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
 import cc.ryanc.tinyimage.config.TinyImageSettings;
@@ -38,6 +44,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.core.extension.attachment.Policy;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
 
@@ -51,6 +58,18 @@ public class CompressionJobService {
     private static final int MAX_RATE_LIMIT_RETRIES = 2;
 
     private static final Duration COVERAGE_CACHE_TTL = Duration.ofSeconds(10);
+
+    private static final Duration BACKUP_RETENTION_SWEEP_INTERVAL = Duration.ofHours(6);
+
+    private static final String LOCAL_POLICY_TEMPLATE_NAME = "local";
+
+    private static final List<String> OPTIMIZED_STATUS_LABELS =
+            List.of(AttachmentMetadata.STATUS_COMPRESSED, AttachmentMetadata.STATUS_SKIPPED);
+
+    private static final List<String> BULK_SCAN_EXCLUDED_STATUS_LABELS = List.of(
+            AttachmentMetadata.STATUS_COMPRESSED,
+            AttachmentMetadata.STATUS_SKIPPED,
+            AttachmentMetadata.STATUS_RESTORED);
 
     private final ReactiveExtensionClient client;
 
@@ -118,14 +137,21 @@ public class CompressionJobService {
     public Mono<EnqueueSummary> enqueueAllUnprocessed() {
         return requireReadyContext().flatMap(context -> {
             clearHaltState();
-            return client.listAll(Attachment.class, activeAttachmentOptions(), Sort.unsorted())
-                    .filter(attachment -> isUnprocessedEligible(attachment, context.settings(), context.provider()))
-                    .flatMapSequential(
-                            attachment ->
-                                    enqueueOne(attachment, EnqueueMode.SCAN, context.settings(), context.provider()),
-                            BATCH_ENQUEUE_CONCURRENCY)
-                    .collectList()
-                    .map(EnqueueSummary::fromOutcomes);
+            return resolveEligiblePolicyNames(context.settings()).flatMap(localPolicies -> {
+                var effectiveMediaTypes = resolveEffectiveMediaTypes(context.settings(), context.provider());
+                if (localPolicies.isEmpty() || effectiveMediaTypes.isEmpty()) {
+                    return Mono.just(new EnqueueSummary(0, 0, 0, 0, 0));
+                }
+                var options = buildUnprocessedAttachmentOptions(localPolicies, effectiveMediaTypes, context.settings());
+                return client.listAll(Attachment.class, options, Sort.unsorted())
+                        .filter(attachment -> isUnprocessedEligible(attachment, context.settings(), context.provider()))
+                        .flatMapSequential(
+                                attachment -> enqueueOne(
+                                        attachment, EnqueueMode.SCAN, context.settings(), context.provider()),
+                                BATCH_ENQUEUE_CONCURRENCY)
+                        .collectList()
+                        .map(EnqueueSummary::fromOutcomes);
+            });
         });
     }
 
@@ -197,10 +223,18 @@ public class CompressionJobService {
     public Mono<LibraryCoverage> computeLibraryCoverage(
             TinyImageSettings settings, @Nullable CompressionProvider provider) {
         if (provider == null) {
-            return Mono.just(new LibraryCoverage(0, 0));
+            return Mono.just(new LibraryCoverage(0, 0, 0));
         }
-        var cacheKey =
-                new CoverageCacheKey(provider.id(), settings.normalizedMediaTypes(), settings.minFileSizeBytes());
+        var effectiveMediaTypes = resolveEffectiveMediaTypes(settings, provider);
+        if (effectiveMediaTypes.isEmpty()) {
+            return Mono.just(new LibraryCoverage(0, 0, 0));
+        }
+        var cacheKey = new CoverageCacheKey(
+                provider.id(),
+                effectiveMediaTypes,
+                settings.minFileSizeBytes(),
+                settings.normalizedExcludedPolicyNames(),
+                settings.normalizedExcludedGroupNames());
         var now = Instant.now();
         var cached = coverageCache.get();
         if (cached != null
@@ -208,21 +242,25 @@ public class CompressionJobService {
                 && now.isBefore(cached.computedAt().plus(COVERAGE_CACHE_TTL))) {
             return Mono.just(cached.coverage());
         }
-        return client.listAll(Attachment.class, activeAttachmentOptions(), Sort.unsorted())
-                .reduce(new long[] {0L, 0L}, (acc, attachment) -> {
-                    if (isEligibleAttachment(attachment, settings, provider)) {
-                        acc[0]++;
-                        if (!AttachmentMetadata.isProcessed(attachment)) {
-                            acc[1]++;
-                        }
-                    }
-                    return acc;
-                })
-                .map(acc -> {
-                    var coverage = new LibraryCoverage(acc[0], acc[1]);
-                    coverageCache.set(new CachedCoverage(cacheKey, coverage, Instant.now()));
-                    return coverage;
-                });
+        return resolveEligiblePolicyNames(settings).flatMap(localPolicies -> {
+            if (localPolicies.isEmpty()) {
+                var empty = new LibraryCoverage(0, 0, 0);
+                coverageCache.set(new CachedCoverage(cacheKey, empty, Instant.now()));
+                return Mono.just(empty);
+            }
+            var eligibleOptions = buildEligibleAttachmentOptions(localPolicies, effectiveMediaTypes, settings);
+            var optimizedOptions = buildOptimizedAttachmentOptions(localPolicies, effectiveMediaTypes, settings);
+            var unprocessedOptions = buildUnprocessedAttachmentOptions(localPolicies, effectiveMediaTypes, settings);
+            return Mono.zip(
+                            client.countBy(Attachment.class, eligibleOptions),
+                            client.countBy(Attachment.class, optimizedOptions),
+                            client.countBy(Attachment.class, unprocessedOptions))
+                    .map(tuple -> {
+                        var coverage = new LibraryCoverage(tuple.getT1(), tuple.getT2(), tuple.getT3());
+                        coverageCache.set(new CachedCoverage(cacheKey, coverage, Instant.now()));
+                        return coverage;
+                    });
+        });
     }
 
     public void invalidateLibraryCoverageCache() {
@@ -267,6 +305,18 @@ public class CompressionJobService {
                         error -> log.warn("Failed to recover interrupted compression jobs: {}", error.getMessage())));
         if (recovery.isDisposed()) {
             activeDisposables.remove(recovery);
+        }
+        var retentionSweep = Disposables.swap();
+        activeDisposables.add(retentionSweep);
+        retentionSweep.update(Flux.interval(BACKUP_RETENTION_SWEEP_INTERVAL)
+                .concatMap(ignored -> purgeExpiredBackups().onErrorResume(error -> {
+                    log.warn("Scheduled recycle bin cleanup failed: {}", error.getMessage());
+                    return Mono.empty();
+                }))
+                .doFinally(signal -> activeDisposables.remove(retentionSweep))
+                .subscribe());
+        if (retentionSweep.isDisposed()) {
+            activeDisposables.remove(retentionSweep);
         }
     }
 
@@ -318,6 +368,9 @@ public class CompressionJobService {
         if (AttachmentMetadata.STATUS_COMPRESSED.equals(status) || AttachmentMetadata.STATUS_SKIPPED.equals(status)) {
             return Mono.just(EnqueueOutcome.ALREADY_PROCESSED);
         }
+        if (AttachmentMetadata.STATUS_RESTORED.equals(status) && mode != EnqueueMode.MANUAL) {
+            return Mono.just(EnqueueOutcome.ALREADY_PROCESSED);
+        }
         if (AttachmentMetadata.STATUS_FAILED.equals(status) && mode == EnqueueMode.AUTO) {
             return Mono.just(EnqueueOutcome.ALREADY_PROCESSED);
         }
@@ -331,6 +384,9 @@ public class CompressionJobService {
         }
         if (!contentStore.supports(attachment)) {
             return Mono.just(EnqueueOutcome.STORAGE_UNSUPPORTED);
+        }
+        if (mode != EnqueueMode.MANUAL && isExcludedByScope(attachment, settings)) {
+            return Mono.just(EnqueueOutcome.EXCLUDED);
         }
         var knownSize =
                 attachment.getSpec() == null ? null : attachment.getSpec().getSize();
@@ -371,6 +427,9 @@ public class CompressionJobService {
         if (!contentStore.supports(attachment)) {
             return false;
         }
+        if (isExcludedByScope(attachment, settings)) {
+            return false;
+        }
         long minBytes = settings.minFileSizeBytes();
         var knownSize =
                 attachment.getSpec() == null ? null : attachment.getSpec().getSize();
@@ -379,7 +438,89 @@ public class CompressionJobService {
 
     private boolean isUnprocessedEligible(
             Attachment attachment, TinyImageSettings settings, CompressionProvider provider) {
-        return !AttachmentMetadata.isProcessed(attachment) && isEligibleAttachment(attachment, settings, provider);
+        return !AttachmentMetadata.isExcludedFromBulkScan(attachment)
+                && isEligibleAttachment(attachment, settings, provider);
+    }
+
+    private static boolean isExcludedByScope(Attachment attachment, TinyImageSettings settings) {
+        if (attachment.getSpec() == null) {
+            return false;
+        }
+        return settings.isPolicyExcluded(attachment.getSpec().getPolicyName())
+                || settings.isGroupExcluded(attachment.getSpec().getGroupName());
+    }
+
+    private Mono<List<String>> resolveEligiblePolicyNames(TinyImageSettings settings) {
+        var options = ListOptions.builder()
+                .fieldQuery(isNull("metadata.deletionTimestamp"))
+                .build();
+        return client.listAll(Policy.class, options, Sort.unsorted())
+                .filter(policy -> policy.getSpec() != null
+                        && LOCAL_POLICY_TEMPLATE_NAME.equals(policy.getSpec().getTemplateName())
+                        && policy.getMetadata() != null
+                        && StringUtils.hasText(policy.getMetadata().getName())
+                        && !settings.isPolicyExcluded(policy.getMetadata().getName()))
+                .map(policy -> policy.getMetadata().getName())
+                .collectList();
+    }
+
+    private static Set<String> resolveEffectiveMediaTypes(TinyImageSettings settings, CompressionProvider provider) {
+        var supported = provider.supportedMediaTypes();
+        if (supported == null || supported.isEmpty()) {
+            return Set.of();
+        }
+        var configured = settings.normalizedMediaTypes();
+        if (configured.isEmpty()) {
+            return supported;
+        }
+        var effective = new LinkedHashSet<String>();
+        for (var type : configured) {
+            if (supported.contains(type)) {
+                effective.add(type);
+            }
+        }
+        return effective;
+    }
+
+    private static ListOptions.ListOptionsBuilder baseEligibleBuilder(
+            List<String> localPolicies, Set<String> effectiveMediaTypes, TinyImageSettings settings) {
+        List<Object> policyValues = new ArrayList<>(localPolicies);
+        List<Object> mediaTypeValues = new ArrayList<>(effectiveMediaTypes);
+        var builder = ListOptions.builder()
+                .fieldQuery(isNull("metadata.deletionTimestamp"))
+                .andQuery(in("spec.policyName", policyValues))
+                .andQuery(in("spec.mediaType", mediaTypeValues));
+        long minBytes = settings.minFileSizeBytes();
+        if (minBytes > 0) {
+            builder.andQuery(greaterThan("spec.size", minBytes - 1));
+        }
+        var excludedGroups = settings.normalizedExcludedGroupNames();
+        if (!excludedGroups.isEmpty()) {
+            List<Object> groupValues = new ArrayList<>(excludedGroups);
+            builder.andQuery(or(isNull("spec.groupName"), not(in("spec.groupName", groupValues))));
+        }
+        return builder;
+    }
+
+    private static ListOptions buildEligibleAttachmentOptions(
+            List<String> localPolicies, Set<String> effectiveMediaTypes, TinyImageSettings settings) {
+        return baseEligibleBuilder(localPolicies, effectiveMediaTypes, settings).build();
+    }
+
+    private static ListOptions buildOptimizedAttachmentOptions(
+            List<String> localPolicies, Set<String> effectiveMediaTypes, TinyImageSettings settings) {
+        return baseEligibleBuilder(localPolicies, effectiveMediaTypes, settings)
+                .andQuery(labelIn(AttachmentMetadata.STATUS, OPTIMIZED_STATUS_LABELS))
+                .build();
+    }
+
+    private static ListOptions buildUnprocessedAttachmentOptions(
+            List<String> localPolicies, Set<String> effectiveMediaTypes, TinyImageSettings settings) {
+        return baseEligibleBuilder(localPolicies, effectiveMediaTypes, settings)
+                .andQuery(or(
+                        not(labelExists(AttachmentMetadata.STATUS)),
+                        not(labelIn(AttachmentMetadata.STATUS, BULK_SCAN_EXCLUDED_STATUS_LABELS))))
+                .build();
     }
 
     private Mono<Void> recoverInterrupted() {
@@ -390,7 +531,65 @@ public class CompressionJobService {
                         .listByStatuses(EnumSet.of(CompressionStatus.QUEUED, CompressionStatus.RUNNING))
                         .concatMap(record -> resumeRecord(record, settings)))
                 .then();
-        return recoverJobs.then(Mono.defer(this::reconcileMissingBackups));
+        return recoverJobs
+                .then(Mono.defer(this::reconcileMissingBackups))
+                .then(Mono.defer(this::purgeExpiredBackups))
+                .then();
+    }
+
+    public Mono<Long> purgeExpiredBackups() {
+        return settingsService.getSettings().flatMap(settings -> {
+            int retentionDays = settings.getBackupRetentionDays();
+            if (retentionDays <= 0) {
+                return Mono.just(0L);
+            }
+            var cutoff = Instant.now().minus(Duration.ofDays(retentionDays));
+            return recordStore
+                    .listBackups()
+                    .filter(record -> isExpiredBackup(record, cutoff))
+                    .flatMap(
+                            record -> {
+                                var recordName = record.getMetadata() == null
+                                        ? null
+                                        : record.getMetadata().getName();
+                                var backupFile = record.getSpec() == null
+                                        ? null
+                                        : record.getSpec().getBackupFileName();
+                                if (!StringUtils.hasText(recordName) || !StringUtils.hasText(backupFile)) {
+                                    return Mono.empty();
+                                }
+                                return originalBackupStore
+                                        .delete(backupFile)
+                                        .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
+                                        .thenReturn(1L)
+                                        .onErrorResume(error -> {
+                                            log.warn(
+                                                    "Failed to purge expired backup on record {}: {}",
+                                                    recordName,
+                                                    error.getMessage());
+                                            return Mono.empty();
+                                        });
+                            },
+                            BATCH_ENQUEUE_CONCURRENCY)
+                    .count()
+                    .doOnNext(purged -> {
+                        if (purged > 0) {
+                            log.info(
+                                    "Auto-purged {} expired recycle bin backup(s) older than {} days",
+                                    purged,
+                                    retentionDays);
+                        }
+                    });
+        });
+    }
+
+    private static boolean isExpiredBackup(CompressionRecord record, Instant cutoff) {
+        var spec = record.getSpec();
+        if (spec == null || !StringUtils.hasText(spec.getBackupFileName())) {
+            return false;
+        }
+        var createdAt = spec.getBackupCreatedAt() != null ? spec.getBackupCreatedAt() : spec.getFinishedAt();
+        return createdAt != null && createdAt.isBefore(cutoff);
     }
 
     Mono<Void> reconcileMissingBackups() {
@@ -585,12 +784,6 @@ public class CompressionJobService {
         }
     }
 
-    private static ListOptions activeAttachmentOptions() {
-        return ListOptions.builder()
-                .fieldQuery(isNull("metadata.deletionTimestamp"))
-                .build();
-    }
-
     private void applySettings(TinyImageSettings settings) {
         maxConcurrency = Math.max(1, Math.min(settings.getMaxConcurrency(), 4));
     }
@@ -608,11 +801,16 @@ public class CompressionJobService {
 
     public record CancelSummary(int cancelled, int running) {}
 
-    public record LibraryCoverage(long eligibleCount, long unprocessedCount) {}
+    public record LibraryCoverage(long eligibleCount, long optimizedCount, long unprocessedCount) {}
 
     public record QueueHaltState(String code, String message) {}
 
-    private record CoverageCacheKey(String providerId, Set<String> enabledMediaTypes, long minFileSizeBytes) {}
+    private record CoverageCacheKey(
+            String providerId,
+            Set<String> effectiveMediaTypes,
+            long minFileSizeBytes,
+            Set<String> excludedPolicies,
+            Set<String> excludedGroups) {}
 
     private record CachedCoverage(CoverageCacheKey key, LibraryCoverage coverage, Instant computedAt) {}
 

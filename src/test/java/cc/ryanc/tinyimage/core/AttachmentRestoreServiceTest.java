@@ -110,11 +110,45 @@ class AttachmentRestoreServiceTest {
         verify(client).update(captor.capture());
         var updated = captor.getValue();
         assertThat(updated.getSpec().getSize()).isEqualTo(stored.size());
-        assertThat(AttachmentMetadata.status(updated)).isNull();
+        assertThat(AttachmentMetadata.status(updated)).isEqualTo(AttachmentMetadata.STATUS_RESTORED);
+        assertThat(updated.getMetadata().getLabels())
+                .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_RESTORED)
+                .doesNotContainKeys(AttachmentMetadata.PROVIDER, AttachmentMetadata.RESIZED);
         assertThat(updated.getMetadata().getAnnotations())
-                .containsEntry("storage.halo.run/local-relative-path", "images/photo.png");
+                .containsEntry("storage.halo.run/local-relative-path", "images/photo.png")
+                .doesNotContainKeys(
+                        AttachmentMetadata.ORIGINAL_SIZE,
+                        AttachmentMetadata.SAVED_BYTES,
+                        AttachmentMetadata.COMPRESSED_AT);
         verify(recordStore).markRestored(eq(RECORD_NAME), any(Instant.class));
         verify(jobService).releaseAttachment(ATTACHMENT_NAME);
+    }
+
+    @Test
+    void rollsBackCompressedFileAndPreservesTrashBackupWhenRestoreIsCancelledBeforeCommit() throws Exception {
+        var originalTemp = tempDir.resolve("orig.png");
+        Files.writeString(originalTemp, "original-image-content");
+        var stored = originalBackupStore.saveBlocking(RECORD_NAME, originalTemp);
+        when(recordStore.find(RECORD_NAME)).thenReturn(Mono.just(recordWithBackup(stored.fileName(), stored.size())));
+        var updateEntered = new java.util.concurrent.CountDownLatch(1);
+        when(client.update(any(Attachment.class))).thenAnswer(inv -> {
+            updateEntered.countDown();
+            return Mono.never();
+        });
+
+        var disposable = service.restoreRecords(List.of(RECORD_NAME)).subscribe();
+        assertThat(updateEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                .isTrue();
+        assertThat(Files.readString(liveFile)).isEqualTo("original-image-content");
+
+        disposable.dispose();
+
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline && !"small".equals(Files.readString(liveFile))) {
+            Thread.sleep(25);
+        }
+        assertThat(Files.readString(liveFile)).isEqualTo("small");
+        assertThat(originalBackupStore.trashRoot().resolve(stored.fileName())).exists();
     }
 
     @Test

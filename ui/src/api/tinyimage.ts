@@ -78,9 +78,12 @@ export interface TinyImageStats {
   availableProviders: ProviderSummary[]
   autoCompress: boolean
   backupOriginal: boolean
+  backupRetentionDays: number
   maxConcurrency: number
   minFileSizeKb: number
   enabledMediaTypes: string[]
+  excludedPolicyNames: string[]
+  excludedGroupNames: string[]
   resizeEnabled: boolean
   maxWidth?: number | null
   maxHeight?: number | null
@@ -97,6 +100,7 @@ export interface TinyImageStats {
   backupCount: number
   backupTotalBytes: number
   eligibleLibraryCount: number
+  optimizedLibraryCount: number
   unprocessedLibraryCount: number
   savedBytes: number
   compressedOriginalBytes: number

@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/vue-query'
 import axios from 'axios'
 import { fetchTinyImageStats, type CompressAttachmentsResponse } from '@/api/tinyimage'
 
-export const TINYIMAGE_STATUS_ANNOTATION = 'tinyimage.halo.run/status'
+export const TINYIMAGE_STATUS_LABEL = 'tinyimage.halo.run/status'
 
 const LOCAL_REL_PATH_ANNOTATION = 'storage.halo.run/local-relative-path'
 const DEFAULT_SUPPORTED_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp']
@@ -44,7 +44,7 @@ export function isLocalAttachment(attachment?: Attachment | null): boolean {
 }
 
 export function attachmentTinyImageStatus(attachment?: Attachment | null): string {
-  return attachment?.metadata?.annotations?.[TINYIMAGE_STATUS_ANNOTATION]?.trim() ?? ''
+  return attachment?.metadata?.labels?.[TINYIMAGE_STATUS_LABEL]?.trim() ?? ''
 }
 
 export function isCompressibleAttachment(attachment: Attachment): boolean {
@@ -56,7 +56,8 @@ export function isCompressibleAttachment(attachment: Attachment): boolean {
 }
 
 export function isRetryableAttachment(attachment: Attachment): boolean {
-  return attachmentTinyImageStatus(attachment) === 'failed'
+  const status = attachmentTinyImageStatus(attachment)
+  return status === 'failed' || status === 'restored'
 }
 
 export function mediaTypeLabel(mediaType?: string | null): string {

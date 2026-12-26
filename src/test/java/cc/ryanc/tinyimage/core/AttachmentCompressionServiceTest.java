@@ -27,6 +27,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.OptimisticLockingFailureException;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -141,7 +144,7 @@ class AttachmentCompressionServiceTest {
     }
 
     @Test
-    void replacesFileUpdatesSizeAndAnnotationsWhenSmaller() throws IOException {
+    void replacesFileUpdatesSizeLabelsAndAnnotationsWhenSmaller() throws IOException {
         var compressed = Files.createTempFile("tinyimage-result-", ".png");
         Files.writeString(compressed, "small");
         when(provider.compress(any(CompressionRequest.class)))
@@ -167,12 +170,14 @@ class AttachmentCompressionServiceTest {
         verify(client).update(captor.capture());
         var updated = captor.getValue();
         assertThat(updated.getSpec().getSize()).isEqualTo(5);
-        assertThat(updated.getMetadata().getAnnotations())
+        assertThat(updated.getMetadata().getLabels())
                 .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_COMPRESSED)
                 .containsEntry(AttachmentMetadata.PROVIDER, PROVIDER_ID)
+                .containsEntry(AttachmentMetadata.RESIZED, "true");
+        assertThat(updated.getMetadata().getAnnotations())
                 .containsEntry(AttachmentMetadata.ORIGINAL_SIZE, "22")
                 .containsEntry(AttachmentMetadata.SAVED_BYTES, "17")
-                .containsEntry(AttachmentMetadata.RESIZED, "true");
+                .doesNotContainKeys(AttachmentMetadata.STATUS, AttachmentMetadata.PROVIDER, AttachmentMetadata.RESIZED);
         var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
         verify(recordStore)
                 .markCompressed(
@@ -258,9 +263,47 @@ class AttachmentCompressionServiceTest {
         var captor = ArgumentCaptor.forClass(Attachment.class);
         verify(client).update(captor.capture());
         assertThat(captor.getValue().getSpec().getSize()).isEqualTo(22);
-        assertThat(captor.getValue().getMetadata().getAnnotations())
+        assertThat(captor.getValue().getMetadata().getLabels())
                 .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_SKIPPED)
-                .containsEntry(AttachmentMetadata.SAVED_BYTES, "0");
+                .containsEntry(AttachmentMetadata.PROVIDER, PROVIDER_ID);
+        assertThat(captor.getValue().getMetadata().getAnnotations())
+                .containsEntry(AttachmentMetadata.SAVED_BYTES, "0")
+                .doesNotContainKey(AttachmentMetadata.STATUS);
+    }
+
+    @Test
+    void rollsBackLiveFileAndDeletesTrashBackupWhenCancelledBeforeMetadataCommit() throws Exception {
+        var updateStarted = new CountDownLatch(1);
+        var stalledUpdate = Sinks.<Attachment>one();
+        when(client.update(any(Attachment.class))).thenAnswer(inv -> {
+            updateStarted.countDown();
+            return stalledUpdate.asMono();
+        });
+
+        var compressed = Files.createTempFile("tinyimage-cancel-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        var subscription =
+                service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).subscribe();
+        assertThat(updateStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        // Live file has already been replaced before Attachment commit completes
+        assertThat(Files.readString(sourceFile)).isEqualTo("small");
+
+        // Cancel downstream before Attachment update commits
+        subscription.dispose();
+
+        // Rollback executes asynchronously on boundedElastic; poll briefly until restored
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!"original-image-content".equals(Files.readString(sourceFile))
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25);
+        }
+        assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
+        assertThat(originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig"))
+                .doesNotExist();
     }
 
     @Test

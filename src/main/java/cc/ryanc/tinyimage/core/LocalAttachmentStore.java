@@ -31,6 +31,8 @@ public class LocalAttachmentStore implements AttachmentContentStore {
 
     private static final String WORK_DIR_PROPERTY = "halo.work-dir";
 
+    private static final long MIN_FREE_DISK_HEADROOM_BYTES = 5L * 1024 * 1024;
+
     @Nullable
     private final Environment environment;
 
@@ -127,6 +129,7 @@ public class LocalAttachmentStore implements AttachmentContentStore {
     public Path createBackupBlocking(Path target) {
         Path backup = null;
         try {
+            ensureUsableSpace(target.getParent(), Files.size(target));
             backup = Files.createTempFile(target.getParent(), ".tinyimage-backup-", ".tmp");
             try {
                 Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
@@ -134,6 +137,9 @@ public class LocalAttachmentStore implements AttachmentContentStore {
                 Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
             }
             return backup;
+        } catch (CompressionException error) {
+            deleteQuietly(backup);
+            throw error;
         } catch (IOException error) {
             deleteQuietly(backup);
             throw fileIo("无法备份附件原文件", error);
@@ -150,11 +156,14 @@ public class LocalAttachmentStore implements AttachmentContentStore {
     public void installBlocking(Path target, Path compressedFile) {
         Path temp = null;
         try {
+            ensureUsableSpace(target.getParent(), Files.size(compressedFile));
             temp = Files.createTempFile(target.getParent(), ".tinyimage-new-", ".tmp");
             Files.copy(compressedFile, temp, StandardCopyOption.REPLACE_EXISTING);
             copyPermissions(target, temp);
             moveReplacing(temp, target);
             temp = null;
+        } catch (CompressionException error) {
+            throw error;
         } catch (IOException error) {
             throw fileIo("无法替换附件原文件", error);
         } finally {
@@ -264,6 +273,21 @@ public class LocalAttachmentStore implements AttachmentContentStore {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException error) {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void ensureUsableSpace(Path directory, long fileSize) {
+        try {
+            long usable = Files.getFileStore(directory).getUsableSpace();
+            long required = Math.max(0L, fileSize) * 2L + MIN_FREE_DISK_HEADROOM_BYTES;
+            if (usable < required) {
+                throw new CompressionException(
+                        CompressionErrorCodes.DISK_SPACE_LOW,
+                        CompressionException.ErrorScope.JOB,
+                        "磁盘可用空间不足，无法安全执行文件替换");
+            }
+        } catch (UnsupportedOperationException | IOException ignored) {
+            // Virtual or unsupported filesystems skip the pre-check and rely on I/O errors.
         }
     }
 

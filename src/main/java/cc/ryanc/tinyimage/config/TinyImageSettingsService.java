@@ -69,7 +69,26 @@ public class TinyImageSettingsService {
             settings.setProvider(settings.getProvider().trim());
         }
         settings.setMaxConcurrency(Math.max(1, Math.min(settings.getMaxConcurrency(), 4)));
+        settings.setBackupRetentionDays(Math.max(0, Math.min(settings.getBackupRetentionDays(), 3650)));
         settings.setMinFileSizeKb(Math.max(0L, settings.getMinFileSizeKb()));
+        if (settings.getExcludedPolicyNames() == null) {
+            settings.setExcludedPolicyNames(List.of());
+        } else {
+            settings.setExcludedPolicyNames(settings.getExcludedPolicyNames().stream()
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .distinct()
+                    .toList());
+        }
+        if (settings.getExcludedGroupNames() == null) {
+            settings.setExcludedGroupNames(List.of());
+        } else {
+            settings.setExcludedGroupNames(settings.getExcludedGroupNames().stream()
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .distinct()
+                    .toList());
+        }
         if (settings.getEnabledMediaTypes() == null) {
             settings.setEnabledMediaTypes(TinyImageSettings.DEFAULT_MEDIA_TYPES);
         } else {

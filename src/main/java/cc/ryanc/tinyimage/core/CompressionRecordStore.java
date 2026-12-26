@@ -174,7 +174,7 @@ public class CompressionRecordStore {
             String recordName, String providerId, Attachment attachment) {
         var originalSize = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.ORIGINAL_SIZE));
         var savedBytes = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.SAVED_BYTES));
-        var resized = "true".equalsIgnoreCase(AttachmentMetadata.annotation(attachment, AttachmentMetadata.RESIZED));
+        var resized = "true".equalsIgnoreCase(AttachmentMetadata.label(attachment, AttachmentMetadata.RESIZED));
         var compressedSize =
                 attachment.getSpec() == null || attachment.getSpec().getSize() == null
                         ? null

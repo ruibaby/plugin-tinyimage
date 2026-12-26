@@ -57,7 +57,7 @@ export default definePlugin({
             attachment,
           },
           label: '查看压缩记录',
-          hidden: status !== 'compressed',
+          hidden: status !== 'compressed' && status !== 'restored',
           permissions: ['plugin:tinyimage:view'],
         },
       ]

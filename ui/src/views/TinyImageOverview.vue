@@ -267,6 +267,13 @@ const buildScanConfirmDescription = () => {
   if (current.minFileSizeKb > 0) {
     policies.push(`跳过小于 ${current.minFileSizeKb} KB`)
   }
+  if (current.excludedPolicyNames.length > 0) {
+    policies.push(`排除 ${current.excludedPolicyNames.length} 个存储策略`)
+  }
+  if (current.excludedGroupNames.length > 0) {
+    policies.push(`排除 ${current.excludedGroupNames.length} 个附件分组`)
+  }
+  policies.push('仅处理本地存储且跳过已恢复原图')
   if (current.capabilities?.tracksMonthlyQuota && current.monthlyQuotaLimit) {
     const remaining = Math.max(0, current.monthlyQuotaLimit - current.monthUsageCount)
     policies.push(`本月剩余参考额度 ${remaining} 次`)
@@ -406,7 +413,7 @@ const handleRestoreOne = (record: CompressionRecordView) => {
   const name = record.displayName || record.attachmentName || '该图片'
   Dialog.warning({
     title: '确认恢复原图？',
-    description: `将使用回收站中保存的原图覆盖当前压缩文件「${name}」，并恢复附件原始大小与缩略图。恢复后该原图备份会从回收站移除，附件将回到未压缩状态。`,
+    description: `将使用回收站中保存的原图覆盖当前压缩文件「${name}」，并恢复附件原始大小与缩略图。恢复后该原图备份会从回收站移除，附件将标记为「已恢复」并默认跳过批量扫描（仍可手动重新压缩）。`,
     confirmText: '确认恢复',
     cancelText: '取消',
     uniqueId: `tinyimage-restore-${record.recordName}`,
@@ -450,7 +457,7 @@ const handleRestoreBatch = (recordNames: string[]) => {
   }
   Dialog.warning({
     title: `确认批量恢复 ${recordNames.length} 张原图？`,
-    description: `将使用回收站中保存的原图覆盖所选的 ${recordNames.length} 个附件并恢复原始大小与缩略图。恢复后这些原图备份会从回收站移除，附件将回到未压缩状态。`,
+    description: `将使用回收站中保存的原图覆盖所选的 ${recordNames.length} 个附件并恢复原始大小与缩略图。恢复后这些原图备份会从回收站移除，附件将标记为「已恢复」并默认跳过批量扫描（仍可手动重新压缩）。`,
     confirmText: '确认批量恢复',
     cancelText: '取消',
     uniqueId: 'tinyimage-restore-batch',

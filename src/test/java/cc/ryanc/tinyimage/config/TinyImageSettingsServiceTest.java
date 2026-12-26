@@ -78,7 +78,10 @@ class TinyImageSettingsServiceTest {
         var raw = new TinyImageSettings();
         raw.setProvider("  ");
         raw.setMaxConcurrency(99);
+        raw.setBackupRetentionDays(-10);
         raw.setMinFileSizeKb(-50);
+        raw.setExcludedPolicyNames(List.of(" policy-a ", "policy-a", " ", "policy-b"));
+        raw.setExcludedGroupNames(List.of(" group-1 ", "", "group-1"));
         raw.setEnabledMediaTypes(List.of(" IMAGE/PNG ", "image/png", "image/jpeg; charset=utf-8"));
         raw.setResizeEnabled(true);
         raw.setMaxWidth(1920);
@@ -91,7 +94,12 @@ class TinyImageSettingsServiceTest {
         assertThat(normalized).isNotNull();
         assertThat(normalized.getProvider()).isEqualTo("tinypng");
         assertThat(normalized.getMaxConcurrency()).isEqualTo(4);
+        assertThat(normalized.getBackupRetentionDays()).isEqualTo(0);
         assertThat(normalized.getMinFileSizeKb()).isEqualTo(0);
+        assertThat(normalized.getExcludedPolicyNames()).containsExactly("policy-a", "policy-b");
+        assertThat(normalized.getExcludedGroupNames()).containsExactly("group-1");
+        assertThat(normalized.isPolicyExcluded("policy-a")).isTrue();
+        assertThat(normalized.isGroupExcluded("group-1")).isTrue();
         assertThat(normalized.getEnabledMediaTypes()).containsExactly("image/png", "image/jpeg");
         assertThat(normalized.getMaxWidth()).isEqualTo(1920);
         assertThat(normalized.getMaxHeight()).isNull();

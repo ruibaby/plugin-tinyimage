@@ -19,6 +19,8 @@ import cc.ryanc.tinyimage.provider.CompressionProvider;
 import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.ProviderCapabilities;
 import cc.ryanc.tinyimage.provider.ProviderHealth;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.core.extension.attachment.Policy;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 
@@ -68,6 +71,7 @@ class CompressionJobServiceTest {
         when(provider.capabilities())
                 .thenReturn(
                         new ProviderCapabilities(Set.of("image/png", "image/jpeg"), 0L, false, false, false, false));
+        when(provider.supportedMediaTypes()).thenReturn(Set.of("image/png", "image/jpeg"));
         when(provider.supports("image/png")).thenReturn(true);
         when(provider.supports("image/jpeg")).thenReturn(true);
         when(provider.checkConfiguration()).thenReturn(Mono.just(ProviderHealth.ready()));
@@ -210,31 +214,114 @@ class CompressionJobServiceTest {
         jobService.reconcileMissingBackups().block();
         verify(recordStore).clearBackup("rec-missing");
 
-        var att = attachment("a1", "image/png", 100_000L);
-        when(client.listAll(eq(Attachment.class), any(), any())).thenReturn(Flux.just(att));
+        var localPolicy = policy("default-policy", "local");
+        var s3Policy = policy("s3-policy", "s3");
+        when(client.listAll(eq(Policy.class), any(), any())).thenReturn(Flux.just(localPolicy, s3Policy));
+        when(client.countBy(eq(Attachment.class), any())).thenReturn(Mono.just(10L), Mono.just(4L), Mono.just(5L));
 
         var first = jobService.computeLibraryCoverage(settings, provider).block();
         var second = jobService.computeLibraryCoverage(settings, provider).block();
-        assertThat(first).isEqualTo(new CompressionJobService.LibraryCoverage(1, 1));
+        assertThat(first).isEqualTo(new CompressionJobService.LibraryCoverage(10, 4, 5));
         assertThat(second).isEqualTo(first);
-        verify(client, times(1)).listAll(eq(Attachment.class), any(), any());
+        verify(client, times(1)).listAll(eq(Policy.class), any(), any());
+        verify(client, times(3)).countBy(eq(Attachment.class), any());
 
         jobService.invalidateLibraryCoverageCache();
+        when(client.countBy(eq(Attachment.class), any())).thenReturn(Mono.just(10L), Mono.just(4L), Mono.just(5L));
         jobService.computeLibraryCoverage(settings, provider).block();
-        verify(client, times(2)).listAll(eq(Attachment.class), any(), any());
+        verify(client, times(2)).listAll(eq(Policy.class), any(), any());
+        verify(client, times(6)).countBy(eq(Attachment.class), any());
+    }
+
+    @Test
+    void respectsExcludedPoliciesAndGroupsAndRestoredStatusForAutoAndManual() {
+        settings.setExcludedPolicyNames(List.of("local-excluded"));
+        settings.setExcludedGroupNames(List.of("group-raw"));
+        when(compressionService.process(anyString(), anyString(), anyString(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(Mono.just(AttachmentCompressionService.ProcessOutcome.completed()));
+
+        var excludedPolicyAtt = attachment("att-excluded-policy", "image/png", 100_000L, "local-excluded", null);
+        var excludedGroupAtt = attachment("att-excluded-group", "image/png", 100_000L, "default-policy", "group-raw");
+        var ungroupedAtt = attachment("att-ungrouped", "image/png", 100_000L, "default-policy", null);
+        var restoredAtt = attachment("att-restored", "image/png", 100_000L, "default-policy", null);
+        AttachmentMetadata.markRestored(restoredAtt);
+
+        assertThat(jobService.enqueueAuto(excludedPolicyAtt).block().skipped()).isEqualTo(1);
+        assertThat(jobService.enqueueAuto(excludedGroupAtt).block().skipped()).isEqualTo(1);
+        assertThat(jobService.enqueueAuto(restoredAtt).block().skipped()).isEqualTo(1);
+        assertThat(jobService.enqueueAuto(ungroupedAtt).block().queued()).isEqualTo(1);
+
+        // Manual compression still works for excluded or restored attachments
+        when(client.fetch(Attachment.class, "att-excluded-group")).thenReturn(Mono.just(excludedGroupAtt));
+        when(client.fetch(Attachment.class, "att-restored")).thenReturn(Mono.just(restoredAtt));
+        var manualSummary = jobService
+                .enqueueNames(List.of("att-excluded-group", "att-restored"))
+                .block();
+        assertThat(manualSummary.queued()).isEqualTo(2);
+    }
+
+    @Test
+    void purgesOnlyExpiredBackupsBasedOnRetentionDays() {
+        settings.setBackupRetentionDays(30);
+
+        var oldRec = new CompressionRecord();
+        var oldMeta = new Metadata();
+        oldMeta.setName("rec-old");
+        oldRec.setMetadata(oldMeta);
+        var oldSpec = new CompressionRecord.CompressionRecordSpec();
+        oldSpec.setBackupFileName("rec-old.orig");
+        oldSpec.setBackupCreatedAt(Instant.now().minus(45, ChronoUnit.DAYS));
+        oldRec.setSpec(oldSpec);
+
+        var freshRec = new CompressionRecord();
+        var freshMeta = new Metadata();
+        freshMeta.setName("rec-fresh");
+        freshRec.setMetadata(freshMeta);
+        var freshSpec = new CompressionRecord.CompressionRecordSpec();
+        freshSpec.setBackupFileName("rec-fresh.orig");
+        freshSpec.setBackupCreatedAt(Instant.now().minus(5, ChronoUnit.DAYS));
+        freshRec.setSpec(freshSpec);
+
+        when(recordStore.listBackups()).thenReturn(Flux.just(oldRec, freshRec));
+        when(originalBackupStore.delete("rec-old.orig")).thenReturn(Mono.empty());
+        when(recordStore.clearBackup("rec-old")).thenReturn(Mono.just(oldRec));
+
+        var purged = jobService.purgeExpiredBackups().block();
+        assertThat(purged).isEqualTo(1L);
+        verify(originalBackupStore).delete("rec-old.orig");
+        verify(recordStore).clearBackup("rec-old");
     }
 
     private static Attachment attachment(String name, String mediaType, long size) {
+        return attachment(name, mediaType, size, "default-policy", null);
+    }
+
+    private static Attachment attachment(
+            String name, String mediaType, long size, String policyName, String groupName) {
         var att = new Attachment();
         var meta = new Metadata();
         meta.setName(name);
         meta.setAnnotations(new HashMap<>());
+        meta.setLabels(new HashMap<>());
         att.setMetadata(meta);
         var spec = new Attachment.AttachmentSpec();
         spec.setDisplayName(name + ".png");
         spec.setMediaType(mediaType);
         spec.setSize(size);
+        spec.setPolicyName(policyName);
+        spec.setGroupName(groupName);
         att.setSpec(spec);
         return att;
+    }
+
+    private static Policy policy(String name, String templateName) {
+        var policy = new Policy();
+        var meta = new Metadata();
+        meta.setName(name);
+        policy.setMetadata(meta);
+        var spec = new Policy.PolicySpec();
+        spec.setTemplateName(templateName);
+        policy.setSpec(spec);
+        return policy;
     }
 }

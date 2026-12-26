@@ -34,6 +34,8 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
 
     private static final String BACKUP_SUFFIX = ".orig";
 
+    private static final long MIN_FREE_DISK_HEADROOM_BYTES = 5L * 1024 * 1024;
+
     private static final Pattern SAFE_FILE_NAME = Pattern.compile("^[a-zA-Z0-9._-]+$");
 
     @Nullable
@@ -80,6 +82,7 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         try {
             Files.createDirectories(root);
             Path realRoot = root.toRealPath();
+            ensureUsableSpace(realRoot, Files.size(originalFile));
             Path target = realRoot.resolve(fileName).normalize();
             if (!target.startsWith(realRoot) || !target.getParent().equals(realRoot)) {
                 throw unsafeBackupPath();
@@ -287,6 +290,21 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException error) {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void ensureUsableSpace(Path directory, long fileSize) {
+        try {
+            long usable = Files.getFileStore(directory).getUsableSpace();
+            long required = Math.max(0L, fileSize) * 2L + MIN_FREE_DISK_HEADROOM_BYTES;
+            if (usable < required) {
+                throw new CompressionException(
+                        CompressionErrorCodes.DISK_SPACE_LOW,
+                        CompressionException.ErrorScope.JOB,
+                        "磁盘可用空间不足，无法保存原图到回收站");
+            }
+        } catch (UnsupportedOperationException | IOException ignored) {
+            // Virtual or unsupported filesystems skip the pre-check and rely on I/O errors.
         }
     }
 
