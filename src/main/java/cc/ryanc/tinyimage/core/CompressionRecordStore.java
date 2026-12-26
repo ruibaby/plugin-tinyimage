@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
@@ -42,12 +43,36 @@ public class CompressionRecordStore {
 
     private final AtomicLong mutationVersion = new AtomicLong(0);
 
+    private final List<RecordChangeListener> changeListeners = new CopyOnWriteArrayList<>();
+
     public long mutationVersion() {
         return mutationVersion.get();
     }
 
-    private void recordMutation() {
+    public void addRecordChangeListener(RecordChangeListener listener) {
+        if (listener != null) {
+            changeListeners.add(listener);
+        }
+    }
+
+    private void recordSaved(CompressionRecord record) {
         mutationVersion.incrementAndGet();
+        for (var listener : changeListeners) {
+            listener.onRecordSaved(record);
+        }
+    }
+
+    private void recordDeleted(String recordName) {
+        mutationVersion.incrementAndGet();
+        for (var listener : changeListeners) {
+            listener.onRecordDeleted(recordName);
+        }
+    }
+
+    public interface RecordChangeListener {
+        void onRecordSaved(CompressionRecord record);
+
+        void onRecordDeleted(String recordName);
     }
 
     public static String recordName(String attachmentName, String providerId) {
@@ -61,6 +86,8 @@ public class CompressionRecordStore {
         var name = recordName(attachmentName, providerId);
         var displayName =
                 attachment.getSpec() == null ? null : attachment.getSpec().getDisplayName();
+        var permalink =
+                attachment.getStatus() == null ? null : attachment.getStatus().getPermalink();
         var mediaType =
                 attachment.getSpec() == null ? null : attachment.getSpec().getMediaType();
         var now = Instant.now();
@@ -69,6 +96,9 @@ public class CompressionRecordStore {
                     var spec = ensureSpec(existing);
                     spec.setAttachmentName(attachmentName);
                     spec.setDisplayName(displayName);
+                    if (StringUtils.hasText(permalink)) {
+                        spec.setPermalink(permalink);
+                    }
                     spec.setMediaType(mediaType);
                     spec.setProvider(providerId);
                     spec.setStatus(CompressionStatus.QUEUED);
@@ -91,6 +121,7 @@ public class CompressionRecordStore {
                     var spec = new CompressionRecord.CompressionRecordSpec();
                     spec.setAttachmentName(attachmentName);
                     spec.setDisplayName(displayName);
+                    spec.setPermalink(permalink);
                     spec.setMediaType(mediaType);
                     spec.setProvider(providerId);
                     spec.setStatus(CompressionStatus.QUEUED);
@@ -101,7 +132,11 @@ public class CompressionRecordStore {
                     record.setSpec(spec);
                     return client.create(record);
                 }))
-                .doOnSuccess(ignored -> recordMutation());
+                .doOnSuccess(saved -> {
+                    if (saved != null) {
+                        recordSaved(saved);
+                    }
+                });
     }
 
     public Mono<CompressionRecord> markRunning(String recordName, Instant startedAt) {
@@ -263,6 +298,14 @@ public class CompressionRecordStore {
     }
 
     public Mono<CompressionRecord> markRestored(String recordName, Instant restoredAt) {
+        return markRestored(recordName, restoredAt, true);
+    }
+
+    public Mono<CompressionRecord> markRestoredKeepingBackup(String recordName, Instant restoredAt) {
+        return markRestored(recordName, restoredAt, false);
+    }
+
+    private Mono<CompressionRecord> markRestored(String recordName, Instant restoredAt, boolean clearBackup) {
         return updateRecord(recordName, spec -> {
             spec.setStatus(CompressionStatus.RESTORED);
             spec.setCompressedSize(null);
@@ -270,7 +313,9 @@ public class CompressionRecordStore {
             spec.setCompressedWidth(null);
             spec.setCompressedHeight(null);
             spec.setResized(null);
-            clearBackupFields(spec);
+            if (clearBackup) {
+                clearBackupFields(spec);
+            }
             spec.setRestoredAt(restoredAt);
             spec.setErrorCode(null);
             spec.setErrorMessage(null);
@@ -297,10 +342,28 @@ public class CompressionRecordStore {
         return client.fetch(CompressionRecord.class, recordName)
                 .filter(record -> record.getSpec() != null && record.getSpec().getStatus() == CompressionStatus.QUEUED)
                 .flatMap(client::delete)
-                .doOnSuccess(ignored -> recordMutation())
+                .doOnSuccess(deleted -> {
+                    if (deleted != null) {
+                        recordDeleted(recordName);
+                    }
+                })
                 .onErrorResume(error -> {
                     log.debug("Failed to delete cancelled queued record {}: {}", recordName, error.getMessage());
                     return Mono.empty();
+                })
+                .then();
+    }
+
+    public Mono<Void> deleteByName(String recordName) {
+        if (!StringUtils.hasText(recordName)) {
+            return Mono.empty();
+        }
+        return client.fetch(CompressionRecord.class, recordName)
+                .flatMap(client::delete)
+                .doOnSuccess(deleted -> {
+                    if (deleted != null) {
+                        recordDeleted(recordName);
+                    }
                 })
                 .then();
     }
@@ -319,7 +382,12 @@ public class CompressionRecordStore {
     public Mono<Void> deleteByAttachmentName(String attachmentName) {
         return listByAttachmentName(attachmentName)
                 .flatMap(record -> client.delete(record)
-                        .doOnSuccess(ignored -> recordMutation())
+                        .doOnSuccess(ignored -> {
+                            if (record.getMetadata() != null
+                                    && StringUtils.hasText(record.getMetadata().getName())) {
+                                recordDeleted(record.getMetadata().getName());
+                            }
+                        })
                         .onErrorResume(error -> {
                             log.debug(
                                     "Failed to clean up CompressionRecord {} for deleted attachment {}",
@@ -404,7 +472,11 @@ public class CompressionRecordStore {
                     mutator.accept(ensureSpec(record));
                     return Mono.just(record);
                 })
-                .doOnSuccess(ignored -> recordMutation());
+                .doOnSuccess(saved -> {
+                    if (saved != null) {
+                        recordSaved(saved);
+                    }
+                });
     }
 
     private static CompressionRecord.CompressionRecordSpec ensureSpec(CompressionRecord record) {

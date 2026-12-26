@@ -117,6 +117,14 @@ class TinyImageSettingsServiceTest {
         assertThat(fallback).isNotNull();
         assertThat(fallback.isAutoCompress()).isFalse();
         assertThat(fallback.isBackupOriginal()).isTrue();
+        assertThat(fallback.getPreserveMetadata()).containsExactly("copyright", "creation", "location");
+
+        var explicitEmpty = new TinyImageSettings();
+        explicitEmpty.setPreserveMetadata(List.of());
+        when(settingFetcher.fetch("basic", TinyImageSettings.class)).thenReturn(Mono.just(explicitEmpty));
+        var normalizedEmpty = service.getSettings().block();
+        assertThat(normalizedEmpty).isNotNull();
+        assertThat(normalizedEmpty.getPreserveMetadata()).isEmpty();
     }
 
     @Test

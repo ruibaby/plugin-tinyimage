@@ -37,7 +37,7 @@ export interface ConnectionTestResult {
      * @type {number}
      * @memberof ConnectionTestResult
      */
-    'monthlyQuotaLimit'?: number;
+    'monthlyQuotaLimit'?: number | null;
     /**
      * 
      * @type {boolean}
@@ -61,12 +61,12 @@ export interface ConnectionTestResult {
      * @type {number}
      * @memberof ConnectionTestResult
      */
-    'usageCount'?: number;
+    'usageCount'?: number | null;
     /**
      * 
      * @type {string}
      * @memberof ConnectionTestResult
      */
-    'usageMonth'?: string;
+    'usageMonth'?: string | null;
 }
 

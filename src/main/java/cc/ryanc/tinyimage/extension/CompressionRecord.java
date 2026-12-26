@@ -58,6 +58,8 @@ public class CompressionRecord extends AbstractExtension {
 
         private String displayName;
 
+        private String permalink;
+
         private String mediaType;
 
         private String provider;

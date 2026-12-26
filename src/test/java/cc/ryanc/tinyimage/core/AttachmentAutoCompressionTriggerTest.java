@@ -82,15 +82,52 @@ class AttachmentAutoCompressionTriggerTest {
         when(jobService.tryAcquireAttachment("att-3")).thenReturn(true);
         when(recordStore.listByAttachmentName("att-3")).thenReturn(Flux.just(rec));
         when(originalBackupStore.delete("rec-3.orig")).thenReturn(Mono.empty());
-        when(recordStore.deleteByAttachmentName("att-3")).thenReturn(Mono.empty());
+        when(recordStore.deleteByName("rec-3")).thenReturn(Mono.empty());
 
         trigger.onDelete(att);
 
         verify(jobService).invalidateLibraryCoverageCache();
         verify(jobService).tryAcquireAttachment("att-3");
         verify(originalBackupStore).delete("rec-3.orig");
-        verify(recordStore).deleteByAttachmentName("att-3");
+        verify(recordStore).deleteByName("rec-3");
         verify(jobService).releaseAttachment("att-3");
+    }
+
+    @Test
+    void keepsRecordWhenBackupDeletionFailsOnAttachmentDelete() {
+        var att = attachment("att-4", "image/png");
+        var rec = new CompressionRecord();
+        var meta = new Metadata();
+        meta.setName("rec-4");
+        rec.setMetadata(meta);
+        var spec = new CompressionRecord.CompressionRecordSpec();
+        spec.setAttachmentName("att-4");
+        spec.setBackupFileName("rec-4.orig");
+        rec.setSpec(spec);
+
+        when(jobService.tryAcquireAttachment("att-4")).thenReturn(true);
+        when(recordStore.listByAttachmentName("att-4")).thenReturn(Flux.just(rec));
+        when(originalBackupStore.delete("rec-4.orig")).thenReturn(Mono.error(new RuntimeException("io failure")));
+
+        trigger.onDelete(att);
+
+        verify(originalBackupStore).delete("rec-4.orig");
+        verify(recordStore, never()).deleteByName("rec-4");
+        verify(jobService).releaseAttachment("att-4");
+    }
+
+    @Test
+    void doesNotBypassAttachmentLockWhenAttachmentIsInFlightOnDelete() {
+        var att = attachment("att-busy", "image/png");
+        when(jobService.tryAcquireAttachment("att-busy")).thenReturn(false);
+
+        trigger.onDelete(att);
+        trigger.dispose();
+
+        verify(jobService).invalidateLibraryCoverageCache();
+        verify(recordStore, never()).listByAttachmentName("att-busy");
+        verify(originalBackupStore, never()).delete(any());
+        verify(recordStore, never()).deleteByName(any());
     }
 
     private static Attachment attachment(String name, String mediaType) {

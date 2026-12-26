@@ -84,7 +84,10 @@ class AttachmentRestoreServiceTest {
         });
         when(recordStore.markRestored(eq(RECORD_NAME), any(Instant.class)))
                 .thenReturn(Mono.just(recordWithBackup("rec-1.orig", 22L)));
+        when(recordStore.markRestoredKeepingBackup(eq(RECORD_NAME), any(Instant.class)))
+                .thenReturn(Mono.just(recordWithBackup("rec-1.orig", 22L)));
         when(recordStore.clearBackup(any())).thenReturn(Mono.just(recordWithBackup(null, null)));
+        when(recordStore.find(any())).thenReturn(Mono.empty());
 
         service = new AttachmentRestoreService(
                 client, updateHelper, jobService, contentStore, recordStore, originalBackupStore);
@@ -210,27 +213,69 @@ class AttachmentRestoreServiceTest {
     }
 
     @Test
-    void emptyTrashSkipsBusyAttachmentsAndPreservesUnreferencedConcurrentBackups() throws IOException {
+    void emptyTrashSkipsBusyAndInFlightBackupsWhileCleaningOrphans() throws IOException {
         var orig = tempDir.resolve("orig-concurrent.png");
         Files.writeString(orig, "original-bytes");
         var busyBackup = originalBackupStore.saveBlocking("rec-busy", orig);
-        var freshConcurrentBackup = originalBackupStore.saveBlocking("rec-new", orig);
+        var inFlightBackup = originalBackupStore.saveBlocking("rec-inflight", orig);
+        var orphanBackup = originalBackupStore.saveBlocking("rec-orphan", orig);
 
         var busyRec = recordWithBackup(busyBackup.fileName(), busyBackup.size());
         busyRec.getMetadata().setName("rec-busy");
         busyRec.getSpec().setAttachmentName("att-busy");
         when(jobService.tryAcquireAttachment("att-busy")).thenReturn(false);
+
+        var inFlightRec = recordWithBackup(null, null);
+        inFlightRec.getMetadata().setName("rec-inflight");
+        inFlightRec.getSpec().setAttachmentName("att-inflight");
+        inFlightRec.getSpec().setStatus(CompressionStatus.RUNNING);
+        when(recordStore.find("rec-inflight")).thenReturn(Mono.just(inFlightRec));
+        when(recordStore.find("rec-orphan")).thenReturn(Mono.empty());
         when(recordStore.listBackups()).thenReturn(Flux.just(busyRec));
 
         var summary = service.emptyTrash().block();
         assertThat(summary).isNotNull();
-        assertThat(summary.deletedCount()).isEqualTo(0);
-        // Busy attachment's backup and concurrent new backup must NOT be deleted!
+        assertThat(summary.deletedCount()).isEqualTo(1);
+        assertThat(summary.freedBytes()).isEqualTo(orphanBackup.size());
+        // Busy and in-flight backups must NOT be deleted; genuine orphan IS deleted
         assertThat(originalBackupStore.trashRoot().resolve(busyBackup.fileName()))
                 .exists();
-        assertThat(originalBackupStore.trashRoot().resolve(freshConcurrentBackup.fileName()))
+        assertThat(originalBackupStore.trashRoot().resolve(inFlightBackup.fileName()))
                 .exists();
+        assertThat(originalBackupStore.trashRoot().resolve(orphanBackup.fileName()))
+                .doesNotExist();
         verify(recordStore, never()).clearBackup("rec-busy");
+    }
+
+    @Test
+    void keepsBackupReferenceWhenDeletingConsumedBackupFailsAfterRestore() throws IOException {
+        var originalTemp = tempDir.resolve("orig.png");
+        Files.writeString(originalTemp, "original-image-content");
+        var stored = originalBackupStore.saveBlocking(RECORD_NAME, originalTemp);
+
+        var backupPath = originalBackupStore.trashRoot().resolve(stored.fileName());
+        var failingDeleteBackupStore = mock(OriginalBackupStore.class);
+        when(failingDeleteBackupStore.resolveReadableBackup(stored.fileName())).thenReturn(Mono.just(backupPath));
+        when(failingDeleteBackupStore.delete(stored.fileName()))
+                .thenReturn(Mono.error(new RuntimeException("disk locked")));
+        when(recordStore.find(RECORD_NAME)).thenReturn(Mono.just(recordWithBackup(stored.fileName(), stored.size())));
+
+        var backupRootGetter = mock(BackupRootGetter.class);
+        when(backupRootGetter.get()).thenReturn(tempDir.resolve("workdir/backup"));
+        var customService = new AttachmentRestoreService(
+                client,
+                new ExtensionUpdateHelper(client),
+                jobService,
+                new LocalAttachmentStore(backupRootGetter),
+                recordStore,
+                failingDeleteBackupStore);
+
+        var summary = customService.restoreRecords(List.of(RECORD_NAME)).block();
+
+        assertThat(summary).isNotNull();
+        assertThat(summary.succeeded()).isEqualTo(1);
+        verify(recordStore).markRestoredKeepingBackup(eq(RECORD_NAME), any(Instant.class));
+        verify(recordStore, never()).markRestored(eq(RECORD_NAME), any(Instant.class));
     }
 
     @Test

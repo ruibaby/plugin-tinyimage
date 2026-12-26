@@ -25,7 +25,7 @@ export interface CompressionRecordView {
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'attachmentName'?: string;
+    'attachmentName'?: string | null;
     /**
      * 
      * @type {boolean}
@@ -37,19 +37,19 @@ export interface CompressionRecordView {
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'backupCreatedAt'?: string;
+    'backupCreatedAt'?: string | null;
     /**
      * 
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'backupSize'?: number;
+    'backupSize'?: number | null;
     /**
      * 
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'compressedHeight'?: number;
+    'compressedHeight'?: number | null;
     /**
      * 
      * @type {number}
@@ -61,49 +61,49 @@ export interface CompressionRecordView {
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'compressedWidth'?: number;
+    'compressedWidth'?: number | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'displayName'?: string;
+    'displayName'?: string | null;
     /**
      * 
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'durationMs'?: number;
+    'durationMs'?: number | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'errorCode'?: string;
+    'errorCode'?: string | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'errorMessage'?: string;
+    'errorMessage'?: string | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'finishedAt'?: string;
+    'finishedAt'?: string | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'mediaType'?: string;
+    'mediaType'?: string | null;
     /**
      * 
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'originalHeight'?: number;
+    'originalHeight'?: number | null;
     /**
      * 
      * @type {number}
@@ -115,7 +115,13 @@ export interface CompressionRecordView {
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'originalWidth'?: number;
+    'originalWidth'?: number | null;
+    /**
+     * 
+     * @type {string}
+     * @memberof CompressionRecordView
+     */
+    'permalink'?: string | null;
     /**
      * 
      * @type {string}
@@ -127,13 +133,13 @@ export interface CompressionRecordView {
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'queuedAt'?: string;
+    'queuedAt'?: string | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'recordName'?: string;
+    'recordName'?: string | null;
     /**
      * 
      * @type {boolean}
@@ -145,7 +151,7 @@ export interface CompressionRecordView {
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'restoredAt'?: string;
+    'restoredAt'?: string | null;
     /**
      * 
      * @type {number}
@@ -163,7 +169,7 @@ export interface CompressionRecordView {
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'startedAt'?: string;
+    'startedAt'?: string | null;
     /**
      * 
      * @type {string}
@@ -175,12 +181,12 @@ export interface CompressionRecordView {
      * @type {number}
      * @memberof CompressionRecordView
      */
-    'usageCount'?: number;
+    'usageCount'?: number | null;
     /**
      * 
      * @type {string}
      * @memberof CompressionRecordView
      */
-    'usageMonth'?: string;
+    'usageMonth'?: string | null;
 }
 

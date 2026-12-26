@@ -14,7 +14,6 @@ import {
 import {
   Dialog,
   IconDeleteBin,
-  IconImageAddLine,
   IconRefreshLine,
   IconSettings,
   Toast,
@@ -25,23 +24,27 @@ import {
   VLoading,
   VPageHeader,
   VPageShell,
+  VSegmentedControl,
+  type SegmentedControlOption,
 } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, markRaw, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import RiImageEditLine from '~icons/ri/image-edit-line'
 
 type ActiveView = 'records' | 'trash'
 
 const route = useRoute()
-const router = useRouter()
 const queryClient = useQueryClient()
 
-const canManage = computed(() => utils.permission.has(['plugin:tinyimage:manage']))
-const canViewAttachments = computed(() => utils.permission.has(['system:attachments:view']))
-const canViewPluginSettings = computed(() => utils.permission.has(['system:plugins:view']))
+const isSuperAdmin = computed(() => utils.permission.has(['*']))
+const canManage = isSuperAdmin
+const canViewAttachments = isSuperAdmin
+const canViewPluginSettings = isSuperAdmin
 
 const activeView = ref<ActiveView>(route.query.view === 'trash' ? 'trash' : 'records')
+const settingsModalVisible = ref(false)
 
 const statusFilter = ref<RecordStatusFilter>('all')
 const keyword = ref(typeof route.query.keyword === 'string' ? route.query.keyword : '')
@@ -129,6 +132,28 @@ const unprocessedLabel = computed(() => {
   return count > 0 ? `压缩未处理 (${count})` : '压缩未处理'
 })
 
+const viewOptions = computed<SegmentedControlOption<ActiveView>[]>(() => {
+  const current = stats.value
+  const trashBadge = current
+    ? current.backupTotalBytes > 0
+      ? `${current.backupCount} · ${formatBytes(current.backupTotalBytes)}`
+      : current.backupCount
+    : 0
+  return [
+    {
+      value: 'records',
+      label: '压缩记录',
+      badge: current?.totalOperations ?? 0,
+    },
+    {
+      value: 'trash',
+      label: '原图回收站',
+      icon: markRaw(IconDeleteBin),
+      badge: trashBadge,
+    },
+  ]
+})
+
 watch(
   () => stats.value,
   (current, previous) => {
@@ -164,18 +189,12 @@ const handleRefresh = async () => {
 }
 
 const openSettings = () => {
-  if (router.hasRoute('PluginDetail')) {
-    router.push({
-      name: 'PluginDetail',
-      params: { name: 'tinyimage' },
-      query: { tab: 'basic' },
-    })
-    return
-  }
-  router.push({
-    path: '/plugins/tinyimage',
-    query: { tab: 'basic' },
-  })
+  settingsModalVisible.value = true
+}
+
+const handleSettingsModalClose = () => {
+  settingsModalVisible.value = false
+  void invalidateAll()
 }
 
 const handleStatusFilterChange = (next: RecordStatusFilter) => {
@@ -566,7 +585,7 @@ const handleEmptyTrash = () => {
     <template #header>
       <VPageHeader title="图片压缩">
         <template #icon>
-          <IconImageAddLine />
+          <RiImageEditLine />
         </template>
         <template #actions>
           <VButton
@@ -604,7 +623,7 @@ const handleEmptyTrash = () => {
             @click="handleCompressAll"
           >
             <template #icon>
-              <IconImageAddLine />
+              <RiImageEditLine />
             </template>
             {{ unprocessedLabel }}
           </VButton>
@@ -684,35 +703,13 @@ const handleEmptyTrash = () => {
           @open-trash="activeView = 'trash'"
         />
 
-        <div class="ti-view-tabs" role="tablist" aria-label="页面视图切换">
-          <button
-            type="button"
-            role="tab"
-            class="ti-view-tabs__item"
-            :class="{ 'ti-view-tabs__item--active': activeView === 'records' }"
-            :aria-selected="activeView === 'records'"
-            @click="activeView = 'records'"
-          >
-            <span>压缩记录</span>
-            <span class="ti-view-tabs__badge">{{ stats.totalOperations }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="ti-view-tabs__item"
-            :class="{ 'ti-view-tabs__item--active': activeView === 'trash' }"
-            :aria-selected="activeView === 'trash'"
-            @click="activeView = 'trash'"
-          >
-            <IconDeleteBin class="ti-view-tabs__icon" aria-hidden="true" />
-            <span>原图回收站</span>
-            <span class="ti-view-tabs__badge">
-              {{ stats.backupCount }}
-              <template v-if="stats.backupTotalBytes > 0">
-                · {{ formatBytes(stats.backupTotalBytes) }}
-              </template>
-            </span>
-          </button>
+        <div class="ti-view-switcher">
+          <VSegmentedControl
+            v-model="activeView"
+            :options="viewOptions"
+            size="sm"
+            aria-label="页面视图切换"
+          />
         </div>
 
         <CompressionRecordList
@@ -770,5 +767,11 @@ const handleEmptyTrash = () => {
         />
       </template>
     </div>
+
+    <PluginDetailModal
+      v-if="settingsModalVisible"
+      name="tinyimage"
+      @close="handleSettingsModalClose"
+    />
   </VPageShell>
 </template>

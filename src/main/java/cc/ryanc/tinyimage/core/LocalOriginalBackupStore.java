@@ -3,13 +3,14 @@ package cc.ryanc.tinyimage.core;
 import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
 import cc.ryanc.tinyimage.provider.CompressionException;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
@@ -143,12 +144,14 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
             ensureUsableSpace(realRoot, Files.size(originalFile));
             temp = Files.createTempFile(realRoot, ".tinyimage-trash-", ".tmp");
             Files.copy(originalFile, temp, StandardCopyOption.REPLACE_EXISTING);
-            boolean created = moveWithoutReplacing(temp, target);
+            boolean created = linkWithoutReplacing(temp, target);
             if (created) {
-                temp = null;
                 long size = Files.size(target);
                 return new StoredBackup(fileName, size, Instant.now(), true);
             }
+            log.warn(
+                    "Preserving existing original backup {} instead of overwriting it during concurrent save",
+                    fileName);
             long existingSize = Files.size(target);
             Instant existingTime = Files.getLastModifiedTime(target).toInstant();
             return new StoredBackup(fileName, existingSize, existingTime, false);
@@ -264,6 +267,49 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
     }
 
     @Override
+    public Mono<List<StoredBackup>> listBackups() {
+        return Mono.fromCallable(this::listBackupsBlocking).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public List<StoredBackup> listBackupsBlocking() {
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            return List.of();
+        }
+        var results = new ArrayList<StoredBackup>();
+        try {
+            Path realRoot = root.toRealPath();
+            try (var stream = Files.list(realRoot)) {
+                stream.forEach(entry -> {
+                    var nameObj = entry.getFileName();
+                    if (nameObj == null) {
+                        return;
+                    }
+                    var fileName = nameObj.toString();
+                    if (!fileName.endsWith(BACKUP_SUFFIX) || !isSafeFileName(fileName)) {
+                        return;
+                    }
+                    if (Files.isSymbolicLink(entry) || !Files.isRegularFile(entry)) {
+                        return;
+                    }
+                    try {
+                        results.add(new StoredBackup(
+                                fileName,
+                                Files.size(entry),
+                                Files.getLastModifiedTime(entry).toInstant(),
+                                false));
+                    } catch (IOException ignored) {
+                        // File disappeared concurrently while listing.
+                    }
+                });
+            }
+        } catch (IOException error) {
+            log.warn("Failed to list TinyImage trash directory: {}", error.getMessage());
+        }
+        return results;
+    }
+
+    @Override
     public Mono<Void> deleteAll() {
         return Mono.fromRunnable(this::deleteAllBlocking)
                 .subscribeOn(Schedulers.boundedElastic())
@@ -348,13 +394,19 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         }
     }
 
-    private static boolean moveWithoutReplacing(Path source, Path target) throws IOException {
+    /**
+     * Atomically publishes {@code source} at {@code target} without ever replacing an existing file. POSIX
+     * {@code link(2)} (via {@link Files#createLink}) fails atomically with {@link FileAlreadyExistsException} when
+     * {@code target} already exists, whereas {@code ATOMIC_MOVE} ({@code rename(2)}) silently overwrites. The caller's
+     * {@code finally} block always removes {@code source}.
+     */
+    private static boolean linkWithoutReplacing(Path source, Path target) throws IOException {
         try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+            Files.createLink(target, source);
             return true;
         } catch (FileAlreadyExistsException error) {
             return false;
-        } catch (AtomicMoveNotSupportedException error) {
+        } catch (UnsupportedOperationException error) {
             try {
                 Files.move(source, target);
                 return true;

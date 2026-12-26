@@ -25,6 +25,19 @@ vi.mock('@halo-dev/ui-shared', () => ({
     permission: {
       has: vi.fn<() => boolean>(() => true),
     },
+    attachment: {
+      getThumbnailUrl: vi.fn<(url: string, size: string) => string>(
+        (url, size) => `${url}?width=${size === 'S' ? 400 : 800}`,
+      ),
+      handleThumbnailError: vi.fn<(event: Event, originalUrl: string) => void>(
+        (event, originalUrl) => {
+          const img = event.target as HTMLImageElement | null
+          if (img && img.getAttribute('src') !== originalUrl) {
+            img.src = originalUrl
+          }
+        },
+      ),
+    },
   },
 }))
 
@@ -60,6 +73,34 @@ vi.mock('@halo-dev/components', async () => {
       },
     })
 
+  const VSegmentedControl = defineComponent({
+    name: 'VSegmentedControl',
+    props: ['modelValue', 'options', 'size', 'ariaLabel'],
+    emits: ['update:modelValue', 'change'],
+    setup(props, { emit }) {
+      return () =>
+        h(
+          'div',
+          { role: 'tablist', 'aria-label': props.ariaLabel },
+          (props.options || []).map((opt: { value: string; label?: string; badge?: string | number }) =>
+            h(
+              'button',
+              {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': props.modelValue === opt.value,
+                onClick: () => {
+                  emit('update:modelValue', opt.value)
+                  emit('change', opt.value)
+                },
+              },
+              [opt.label, opt.badge != null ? h('span', String(opt.badge)) : null],
+            ),
+          ),
+        )
+    },
+  })
+
   return {
     Dialog: { warning: vi.fn<(opts?: unknown) => void>() },
     Toast: {
@@ -72,7 +113,6 @@ vi.mock('@halo-dev/components', async () => {
     IconClose: passThrough('IconClose'),
     IconDeleteBin: passThrough('IconDeleteBin'),
     IconHistoryLine: passThrough('IconHistoryLine'),
-    IconImageAddLine: passThrough('IconImageAddLine'),
     IconRefreshLine: passThrough('IconRefreshLine'),
     IconSearch: passThrough('IconSearch'),
     IconSettings: passThrough('IconSettings'),
@@ -84,6 +124,7 @@ vi.mock('@halo-dev/components', async () => {
     VPageHeader: passThrough('VPageHeader'),
     VPageShell: passThrough('VPageShell'),
     VPagination: passThrough('VPagination'),
+    VSegmentedControl,
     VStatusDot: passThrough('VStatusDot'),
   }
 })
@@ -160,6 +201,7 @@ function makeRecordsPage(): CompressionRecordViewList {
         recordName: 'r1',
         attachmentName: 'att-1',
         displayName: 'hero.png',
+        permalink: '/upload/hero.png',
         mediaType: 'image/png',
         provider: 'tinypng',
         status: 'compressed',
@@ -242,6 +284,14 @@ describe('TinyImageOverview', () => {
     const wrapper = mount(TinyImageOverview, {
       global: {
         plugins: [router, [VueQueryPlugin, { queryClient }]],
+        stubs: {
+          PluginDetailModal: {
+            props: ['name'],
+            emits: ['close'],
+            template:
+              '<div data-testid="plugin-detail-modal" :data-plugin-name="name"><button data-testid="close-settings-modal" @click="$emit(\'close\')">close</button></div>',
+          },
+        },
       },
     })
     await flushPromises()
@@ -273,6 +323,29 @@ describe('TinyImageOverview', () => {
     expect(wrapper.text()).toContain('hero.png')
     expect(wrapper.text()).toContain('已缩放')
     expect(wrapper.text()).toContain('broken.jpg')
+
+    // Thumbnail rendered via utils.attachment.getThumbnailUrl for record with permalink,
+    // and format badge rendered as fallback when permalink is absent
+    const thumb = wrapper.find('img.ti-record__thumb')
+    expect(thumb.exists()).toBe(true)
+    expect(thumb.attributes('src')).toBe('/upload/hero.png?width=400')
+    expect(wrapper.find('.ti-record__type').text()).toBe('JPEG')
+
+    // Attachment link passes `name` query param to auto-open detail modal
+    const attachmentLink = wrapper.find('a.ti-record__name')
+    expect(attachmentLink.attributes('href')).toBe('/attachments?name=att-1')
+
+    // Clicking settings opens PluginDetailModal in-place instead of navigating
+    const settingsBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '设置')
+    expect(settingsBtn).toBeDefined()
+    await settingsBtn!.trigger('click')
+    await flushPromises()
+    const modal = wrapper.find('[data-testid="plugin-detail-modal"]')
+    expect(modal.exists()).toBe(true)
+    expect(modal.attributes('data-plugin-name')).toBe('tinyimage')
+    await wrapper.find('[data-testid="close-settings-modal"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="plugin-detail-modal"]').exists()).toBe(false)
 
     const retryButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '重试')
     expect(retryButton).toBeDefined()

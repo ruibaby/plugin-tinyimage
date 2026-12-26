@@ -135,6 +135,13 @@ public class AttachmentCompressionService {
                         .then(Mono.defer(() -> readFileSize(sourceFile)))
                         .flatMap(originalSize -> {
                             validateOriginalSize(provider, originalSize);
+                            log.info(
+                                    "Starting compression for attachment {} (record={}, provider={}, mediaType={}, size={} bytes)",
+                                    attachmentName,
+                                    recordName,
+                                    providerId,
+                                    normalizedMediaType,
+                                    originalSize);
                             var request = new CompressionRequest(
                                     attachmentName,
                                     fileName == null ? attachmentName : fileName,
@@ -229,9 +236,15 @@ public class AttachmentCompressionService {
                                 startedAt,
                                 finishedAt)
                         .onErrorResume(error -> {
-                            log.warn("Failed to update skipped record for attachment {}", attachmentName);
+                            log.warn("Failed to update skipped record for attachment {}", attachmentName, error);
                             return Mono.empty();
                         })))
+                .doOnSuccess(ignored -> log.info(
+                        "Skipped compression for attachment {} via {}: output {} bytes >= original {} bytes",
+                        attachmentName,
+                        providerId,
+                        outputSize,
+                        originalSize))
                 .then();
     }
 
@@ -344,9 +357,19 @@ public class AttachmentCompressionService {
                         .onErrorResume(error -> {
                             log.warn(
                                     "Attachment {} was compressed but its record could not be updated; startup recovery will reconcile it",
-                                    attachmentName);
+                                    attachmentName,
+                                    error);
                             return Mono.empty();
                         }))
+                .doOnSuccess(ignored -> log.info(
+                        "Compressed attachment {} via {}: {} -> {} bytes (saved {} bytes, resized={}, duration={}ms)",
+                        attachmentName,
+                        providerId,
+                        originalSize,
+                        compressedSize,
+                        Math.max(0L, originalSize - compressedSize),
+                        result.resized(),
+                        Math.max(0L, finishedAt.toEpochMilli() - startedAt.toEpochMilli())))
                 .then();
     }
 
@@ -470,10 +493,14 @@ public class AttachmentCompressionService {
                     .onErrorResume(ignored -> Mono.empty())
                     .thenReturn(ProcessOutcome.rateLimited(error.getCode(), error.getMessage()));
         }
-        log.warn("Compression failed for attachment {} with code {}", attachmentName, error.getCode());
-        if (log.isDebugEnabled()) {
-            log.debug("Compression failure details for attachment {}", attachmentName, error);
-        }
+        log.warn(
+                "Compression failed for attachment {} (record={}, provider={}, code={}): {}",
+                attachmentName,
+                recordName,
+                providerId,
+                error.getCode(),
+                error.getMessage(),
+                error);
         var annotate = error.getScope() == CompressionException.ErrorScope.ATTACHMENT
                 ? annotateFailed(attachmentName, providerId, error).onErrorResume(ignored -> Mono.empty())
                 : Mono.empty();

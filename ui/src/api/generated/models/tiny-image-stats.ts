@@ -163,13 +163,13 @@ export interface TinyImageStats {
      * @type {number}
      * @memberof TinyImageStats
      */
-    'maxHeight'?: number;
+    'maxHeight'?: number | null;
     /**
      * 
      * @type {number}
      * @memberof TinyImageStats
      */
-    'maxWidth'?: number;
+    'maxWidth'?: number | null;
     /**
      * 
      * @type {number}
@@ -187,7 +187,7 @@ export interface TinyImageStats {
      * @type {number}
      * @memberof TinyImageStats
      */
-    'monthlyQuotaLimit'?: number;
+    'monthlyQuotaLimit'?: number | null;
     /**
      * 
      * @type {number}
@@ -223,13 +223,13 @@ export interface TinyImageStats {
      * @type {string}
      * @memberof TinyImageStats
      */
-    'queueHaltedCode'?: string;
+    'queueHaltedCode'?: string | null;
     /**
      * 
      * @type {string}
      * @memberof TinyImageStats
      */
-    'queueHaltedMessage'?: string;
+    'queueHaltedMessage'?: string | null;
     /**
      * 
      * @type {number}

@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +17,7 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -250,6 +252,79 @@ class TinyPngClientTest {
                 () -> client.transformAndDownload(baseUri.resolve("/output/abc"), API_KEY, null, List.of(), 32L)
                         .block(),
                 CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    void mapsTransportFailuresDuringDownloadAsNetworkErrorRatherThanFileIo() {
+        var closedBaseUri = URI.create("http://127.0.0.1:1");
+        var client = new TinyPngClient(closedBaseUri);
+
+        assertCompressionError(
+                () -> client.download(closedBaseUri.resolve("/output/abc"), API_KEY, 7)
+                        .block(),
+                CompressionErrorCodes.NETWORK_ERROR);
+    }
+
+    @Test
+    void retriesTransformAndDownloadAfterPrematureCloseDuringResponse() throws Exception {
+        var attempts = new AtomicInteger(0);
+        try (var rawServer = new ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())) {
+            var serverThread = new Thread(() -> {
+                while (!rawServer.isClosed()) {
+                    try (var socket = rawServer.accept()) {
+                        var in = socket.getInputStream();
+                        var buf = new byte[4096];
+                        in.read(buf);
+                        int attempt = attempts.incrementAndGet();
+                        var out = socket.getOutputStream();
+                        if (attempt <= 2) {
+                            // Declare 10 bytes, send 3 bytes, then abruptly close TCP socket mid-response!
+                            var partial = "HTTP/1.1 200 OK\r\n"
+                                    + "Content-Type: image/png\r\n"
+                                    + "Content-Length: 10\r\n"
+                                    + "Connection: close\r\n\r\n";
+                            out.write(partial.getBytes(StandardCharsets.US_ASCII));
+                            out.write(new byte[] {1, 2, 3});
+                            out.flush();
+                        } else {
+                            byte[] body = new byte[] {1, 2, 3, 4, 5, 6, 7};
+                            var full = "HTTP/1.1 200 OK\r\n"
+                                    + "Content-Type: image/png\r\n"
+                                    + "Image-Width: 800\r\n"
+                                    + "Image-Height: 600\r\n"
+                                    + "Compression-Count: 44\r\n"
+                                    + "Content-Length: " + body.length + "\r\n"
+                                    + "Connection: close\r\n\r\n";
+                            out.write(full.getBytes(StandardCharsets.US_ASCII));
+                            out.write(body);
+                            out.flush();
+                        }
+                    } catch (IOException ignored) {
+                        // Server closed at end of test.
+                    }
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            var flakyUri = URI.create("http://127.0.0.1:" + rawServer.getLocalPort());
+            var client = new TinyPngClient(flakyUri);
+            try {
+                var result = client.transformAndDownload(
+                                flakyUri.resolve("/output/flaky"), API_KEY, null, List.of("copyright"))
+                        .block();
+                assertThat(result).isNotNull();
+                assertThat(attempts.get()).isEqualTo(3);
+                assertThat(result.outputSize()).isEqualTo(7);
+                assertThat(result.width()).isEqualTo(800);
+                assertThat(result.height()).isEqualTo(600);
+                assertThat(result.usageCount()).isEqualTo(44);
+                assertThat(Files.readAllBytes(result.file())).containsExactly(1, 2, 3, 4, 5, 6, 7);
+                Files.deleteIfExists(result.file());
+            } finally {
+                client.destroy();
+            }
+        }
     }
 
     @Test

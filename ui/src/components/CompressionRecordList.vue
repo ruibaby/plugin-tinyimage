@@ -25,8 +25,11 @@ import {
   VEmpty,
   VLoading,
   VPagination,
+  VSegmentedControl,
   VStatusDot,
+  type SegmentedControlOption,
 } from '@halo-dev/components'
+import { utils } from '@halo-dev/ui-shared'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 export type RecordStatusFilter =
@@ -103,20 +106,48 @@ onBeforeUnmount(() => {
   }
 })
 
-const statusTabs = computed<Array<{ value: RecordStatusFilter; label: string; count: number }>>(
-  () => [
-    { value: 'all', label: '全部', count: props.stats.totalOperations },
-    { value: 'compressed', label: '已压缩', count: props.stats.compressedCount },
-    { value: 'skipped', label: '未减小', count: props.stats.skippedCount },
-    { value: 'restored', label: '已恢复', count: props.stats.restoredCount },
-    { value: 'failed', label: '失败', count: props.stats.failedCount },
-    { value: 'processing', label: '处理中', count: props.stats.processingCount },
-  ],
-)
+const statusOptions = computed<SegmentedControlOption<RecordStatusFilter>[]>(() => [
+  { value: 'all', label: '全部', badge: props.stats.totalOperations },
+  { value: 'compressed', label: '已压缩', badge: props.stats.compressedCount },
+  { value: 'skipped', label: '未减小', badge: props.stats.skippedCount },
+  { value: 'restored', label: '已恢复', badge: props.stats.restoredCount },
+  { value: 'failed', label: '失败', badge: props.stats.failedCount },
+  { value: 'processing', label: '处理中', badge: props.stats.processingCount },
+])
 
 const records = computed(() => props.recordsPage?.items ?? [])
 const total = computed(() => props.recordsPage?.total ?? 0)
 const isFiltered = computed(() => props.statusFilter !== 'all' || props.keyword.trim().length > 0)
+
+const failedThumbKeys = ref<Record<string, boolean>>({})
+
+watch(records, () => {
+  failedThumbKeys.value = {}
+})
+
+const thumbKey = (record: CompressionRecordView, index: number) =>
+  `${record.recordName ?? record.attachmentName ?? index}:${record.permalink ?? ''}`
+
+const thumbnailUrl = (record: CompressionRecordView, index: number) => {
+  const permalink = record.permalink?.trim()
+  if (!permalink || failedThumbKeys.value[thumbKey(record, index)]) {
+    return null
+  }
+  return utils.attachment.getThumbnailUrl(permalink, 'S')
+}
+
+const handleThumbnailError = (event: Event, record: CompressionRecordView, index: number) => {
+  const permalink = record.permalink?.trim()
+  const img = event.target as HTMLImageElement | null
+  if (permalink && img && img.getAttribute('src') !== permalink) {
+    utils.attachment.handleThumbnailError(event, permalink)
+    return
+  }
+  failedThumbKeys.value = {
+    ...failedThumbKeys.value,
+    [thumbKey(record, index)]: true,
+  }
+}
 
 const recordTime = (record: CompressionRecordView) =>
   record.restoredAt || record.finishedAt || record.startedAt || record.queuedAt || null
@@ -132,7 +163,7 @@ const recordDimensionsText = (record: CompressionRecordView) => {
 
 const attachmentRoute = (record: CompressionRecordView) => ({
   name: 'Attachments',
-  query: { keyword: record.displayName ?? '' },
+  query: { name: record.attachmentName ?? '' },
 })
 </script>
 
@@ -140,26 +171,13 @@ const attachmentRoute = (record: CompressionRecordView) => ({
   <VCard :flush="true" class="ti-records-card">
     <template #toolbar>
       <div class="ti-toolbar">
-        <div class="ti-segmented" role="tablist" aria-label="记录状态筛选">
-          <button
-            v-for="tab in statusTabs"
-            :key="tab.value"
-            type="button"
-            role="tab"
-            class="ti-segmented__item"
-            :class="{ 'ti-segmented__item--active': statusFilter === tab.value }"
-            :aria-selected="statusFilter === tab.value"
-            @click="emit('update:statusFilter', tab.value)"
-          >
-            <span>{{ tab.label }}</span>
-            <span
-              class="ti-segmented__count"
-              :class="{ 'ti-segmented__count--danger': tab.value === 'failed' && tab.count > 0 }"
-            >
-              {{ tab.count }}
-            </span>
-          </button>
-        </div>
+        <VSegmentedControl
+          :model-value="statusFilter"
+          :options="statusOptions"
+          size="sm"
+          aria-label="记录状态筛选"
+          @update:model-value="(value) => emit('update:statusFilter', value)"
+        />
 
         <div class="ti-toolbar__right">
           <div class="ti-search">
@@ -245,15 +263,24 @@ const attachmentRoute = (record: CompressionRecordView) => ({
         class="ti-record"
       >
         <div class="ti-record__main">
-          <span class="ti-record__type">{{ mediaTypeLabel(record.mediaType) }}</span>
+          <img
+            v-if="thumbnailUrl(record, index)"
+            class="ti-record__thumb"
+            :src="thumbnailUrl(record, index)!"
+            :alt="record.displayName || record.attachmentName || ''"
+            loading="lazy"
+            decoding="async"
+            @error="handleThumbnailError($event, record, index)"
+          />
+          <span v-else class="ti-record__type">{{ mediaTypeLabel(record.mediaType) }}</span>
           <div class="ti-record__info">
             <RouterLink
-              v-if="canViewAttachments && record.displayName"
+              v-if="canViewAttachments && record.attachmentName"
               class="ti-record__name"
               :to="attachmentRoute(record)"
-              :title="record.displayName"
+              :title="record.displayName || record.attachmentName"
             >
-              {{ record.displayName }}
+              {{ record.displayName || record.attachmentName }}
             </RouterLink>
             <span v-else class="ti-record__name" :title="record.displayName ?? undefined">
               {{ record.displayName || record.attachmentName || '未命名附件' }}

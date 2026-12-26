@@ -1,8 +1,8 @@
 import { definePlugin } from '@halo-dev/ui-shared'
-import { IconImageAddLine } from '@halo-dev/components'
 import type { Attachment } from '@halo-dev/api-client'
 import { markRaw } from 'vue'
 import type { Ref } from 'vue'
+import RiImageEditLine from '~icons/ri/image-edit-line'
 import AttachmentBatchCompressOperation from './components/AttachmentBatchCompressOperation.vue'
 import AttachmentCompressOperation from './components/AttachmentCompressOperation.vue'
 import AttachmentViewCompressionOperation from './components/AttachmentViewCompressionOperation.vue'
@@ -17,19 +17,19 @@ export default definePlugin({
   components: {},
   routes: [
     {
-      parentName: 'Root',
+      parentName: 'ToolsRoot',
       route: {
-        path: '/tinyimage',
+        path: 'tinyimage',
         name: 'TinyImageOverview',
         component: () => import('./views/TinyImageOverview.vue'),
         meta: {
           title: '图片压缩',
+          description: '为附件库提供可扩展的图片压缩、上传后自动压缩、原图回收站恢复与压缩统计',
           searchable: true,
-          permissions: ['plugin:tinyimage:view'],
+          permissions: ['*'],
           menu: {
             name: '图片压缩',
-            group: 'tool',
-            icon: markRaw(IconImageAddLine),
+            icon: markRaw(RiImageEditLine),
             priority: 0,
           },
         },
@@ -48,7 +48,7 @@ export default definePlugin({
           },
           label: isRetryableAttachment(attachment.value) ? '重新压缩' : '压缩图片',
           hidden: !isCompressibleAttachment(attachment.value),
-          permissions: ['plugin:tinyimage:manage'],
+          permissions: ['*'],
         },
         {
           priority: 16,
@@ -58,7 +58,7 @@ export default definePlugin({
           },
           label: '查看压缩记录',
           hidden: status !== 'compressed' && status !== 'restored',
-          permissions: ['plugin:tinyimage:view'],
+          permissions: ['*'],
         },
       ]
     },
@@ -77,7 +77,7 @@ export default definePlugin({
             clearSelection: context.clearSelection,
           },
           hidden: attachmentNames.length === 0,
-          permissions: ['plugin:tinyimage:manage'],
+          permissions: ['*'],
         },
       ]
     },

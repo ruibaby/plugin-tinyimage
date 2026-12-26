@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,17 +56,77 @@ public class AttachmentRestoreService {
     }
 
     public Mono<EmptyTrashSummary> emptyTrash() {
-        return recordStore
+        return originalBackupStore
                 .listBackups()
-                .collectList()
-                .flatMap(records -> Flux.fromIterable(records)
-                        .flatMap(this::clearRecordBackup, BATCH_CONCURRENCY)
-                        .reduce(new long[] {0L, 0L}, (acc, freedBytes) -> {
-                            acc[0]++;
-                            acc[1] += freedBytes;
-                            return acc;
-                        })
-                        .map(acc -> new EmptyTrashSummary(acc[0], acc[1])));
+                .flatMap(diskSnapshot -> recordStore.listBackups().collectList().flatMap(records -> {
+                    Set<String> referencedFileNames = ConcurrentHashMap.newKeySet();
+                    for (var record : records) {
+                        var backupFile = record.getSpec() == null
+                                ? null
+                                : record.getSpec().getBackupFileName();
+                        if (StringUtils.hasText(backupFile)) {
+                            referencedFileNames.add(backupFile);
+                        }
+                    }
+                    Mono<long[]> clearReferenced = Flux.fromIterable(records)
+                            .flatMap(this::clearRecordBackup, BATCH_CONCURRENCY)
+                            .reduce(new long[] {0L, 0L}, (acc, freedBytes) -> {
+                                acc[0]++;
+                                acc[1] += freedBytes;
+                                return acc;
+                            });
+                    List<OriginalBackupStore.StoredBackup> orphanCandidates = diskSnapshot.stream()
+                            .filter(item -> !referencedFileNames.contains(item.fileName()))
+                            .toList();
+                    return clearReferenced.flatMap(acc -> Flux.fromIterable(orphanCandidates)
+                            .flatMap(this::deleteOrphanBackupIfSafe, BATCH_CONCURRENCY)
+                            .reduce(acc, (totals, freedBytes) -> {
+                                totals[0]++;
+                                totals[1] += freedBytes;
+                                return totals;
+                            })
+                            .map(totals -> new EmptyTrashSummary(totals[0], totals[1])));
+                }));
+    }
+
+    private Mono<Long> deleteOrphanBackupIfSafe(OriginalBackupStore.StoredBackup candidate) {
+        var fileName = candidate.fileName();
+        if (!StringUtils.hasText(fileName) || !fileName.endsWith(".orig")) {
+            return Mono.empty();
+        }
+        var recordName = fileName.substring(0, fileName.length() - ".orig".length());
+        return recordStore
+                .find(recordName)
+                .map(java.util.Optional::of)
+                .defaultIfEmpty(java.util.Optional.empty())
+                .flatMap(recordOpt -> {
+                    if (recordOpt.isPresent()) {
+                        var spec = recordOpt.get().getSpec();
+                        if (spec != null) {
+                            var status = spec.getStatus();
+                            if (status == cc.ryanc.tinyimage.extension.CompressionStatus.QUEUED
+                                    || status == cc.ryanc.tinyimage.extension.CompressionStatus.RUNNING) {
+                                return Mono.empty();
+                            }
+                            if (StringUtils.hasText(spec.getBackupFileName())) {
+                                return Mono.empty();
+                            }
+                            if (StringUtils.hasText(spec.getAttachmentName())
+                                    && jobService.isAttachmentInFlight(spec.getAttachmentName())) {
+                                return Mono.empty();
+                            }
+                        }
+                    }
+                    return originalBackupStore
+                            .delete(fileName)
+                            .doOnSuccess(ignored ->
+                                    log.info("Removed orphaned recycle bin backup {} during emptyTrash", fileName))
+                            .thenReturn(Math.max(0L, candidate.size()))
+                            .onErrorResume(error -> {
+                                log.warn("Failed to remove orphaned backup {}: {}", fileName, error.getMessage());
+                                return Mono.empty();
+                            });
+                });
     }
 
     private Mono<Long> clearRecordBackup(CompressionRecord record) {
@@ -273,33 +335,57 @@ public class AttachmentRestoreService {
                                                                 });
                                                     }));
                                 })
-                                .then(Mono.defer(() -> originalBackupStore
-                                        .delete(backupFileName)
-                                        .onErrorResume(error -> {
-                                            log.warn(
-                                                    "Failed to remove consumed backup {}: {}",
-                                                    backupFileName,
-                                                    error.getMessage());
-                                            return Mono.empty();
-                                        })))
-                                .then(Mono.defer(() -> recordStore
-                                        .markRestored(recordName, Instant.now())
-                                        .onErrorResume(error -> {
-                                            log.warn(
-                                                    "Attachment {} was restored from recycle bin but record {} could not be updated; startup reconciliation will sync it: {}",
-                                                    attachmentName,
-                                                    recordName,
-                                                    error.getMessage());
-                                            return Mono.empty();
-                                        })))
-                                .doOnSuccess(ignored -> jobService.invalidateLibraryCoverageCache())
+                                .then(Mono.defer(() -> {
+                                    var backupDeleted = new AtomicBoolean(false);
+                                    return originalBackupStore
+                                            .delete(backupFileName)
+                                            .doOnSuccess(ignored -> backupDeleted.set(true))
+                                            .onErrorResume(error -> {
+                                                log.warn(
+                                                        "Failed to remove consumed backup {} after restoring {}; keeping backup reference on record {}: {}",
+                                                        backupFileName,
+                                                        attachmentName,
+                                                        recordName,
+                                                        error.getMessage(),
+                                                        error);
+                                                return Mono.empty();
+                                            })
+                                            .then(Mono.defer(() -> {
+                                                var restoredAt = Instant.now();
+                                                Mono<CompressionRecord> updateRecord = backupDeleted.get()
+                                                        ? recordStore.markRestored(recordName, restoredAt)
+                                                        : recordStore.markRestoredKeepingBackup(recordName, restoredAt);
+                                                return updateRecord.onErrorResume(error -> {
+                                                    log.warn(
+                                                            "Attachment {} was restored from recycle bin but record {} could not be updated; startup reconciliation will sync it: {}",
+                                                            attachmentName,
+                                                            recordName,
+                                                            error.getMessage(),
+                                                            error);
+                                                    return Mono.empty();
+                                                });
+                                            }));
+                                }))
+                                .doOnSuccess(ignored -> {
+                                    jobService.invalidateLibraryCoverageCache();
+                                    log.info(
+                                            "Restored original image for attachment {} (record={}, restoredSize={} bytes)",
+                                            attachmentName,
+                                            recordName,
+                                            backupSize);
+                                })
                                 .thenReturn(ItemOutcome.succeeded(backupSize))))
                 .onErrorResume(error -> {
                     if (error instanceof CompressionException ce
                             && CompressionErrorCodes.ATTACHMENT_NOT_FOUND.equals(ce.getCode())) {
                         return Mono.just(ItemOutcome.notFound());
                     }
-                    log.warn("Failed to restore original image for record {}: {}", recordName, error.getMessage());
+                    log.warn(
+                            "Failed to restore original image for record {} (attachment={}): {}",
+                            recordName,
+                            attachmentName,
+                            error.getMessage(),
+                            error);
                     return Mono.just(ItemOutcome.failed(error.getMessage()));
                 });
     }

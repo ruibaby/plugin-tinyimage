@@ -115,6 +115,11 @@ class LocalOriginalBackupStoreTest {
         var resolved = store.resolveReadableBackup("rec-crash.orig").block();
         assertThat(Files.readString(resolved)).isEqualTo("genuine-original-bytes");
         assertThat(store.inspectForRecord("rec-crash").block()).isNotNull();
+
+        Files.writeString(pluginsRoot.resolve("tinyimage/trash/ignore.tmp"), "tmp");
+        var backups = store.listBackups().block();
+        assertThat(backups).hasSize(1);
+        assertThat(backups.get(0).fileName()).isEqualTo("rec-crash.orig");
     }
 
     @Test

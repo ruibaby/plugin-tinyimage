@@ -25,18 +25,18 @@ export interface CompressAttachmentsRequest {
      * @type {Array<string>}
      * @memberof CompressAttachmentsRequest
      */
-    'attachmentNames'?: Array<string>;
+    'attachmentNames'?: Array<string> | null;
     /**
      * 
      * @type {boolean}
      * @memberof CompressAttachmentsRequest
      */
-    'retryFailed'?: boolean;
+    'retryFailed'?: boolean | null;
     /**
      * 
      * @type {boolean}
      * @memberof CompressAttachmentsRequest
      */
-    'scanAll'?: boolean;
+    'scanAll'?: boolean | null;
 }
 

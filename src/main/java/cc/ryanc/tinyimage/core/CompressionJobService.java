@@ -279,6 +279,10 @@ public class CompressionJobService {
         return StringUtils.hasText(attachmentName) && inFlight.add(jobKey(attachmentName));
     }
 
+    public boolean isAttachmentInFlight(String attachmentName) {
+        return StringUtils.hasText(attachmentName) && inFlight.contains(jobKey(attachmentName));
+    }
+
     public void releaseAttachment(String attachmentName) {
         if (StringUtils.hasText(attachmentName)) {
             inFlight.remove(jobKey(attachmentName));

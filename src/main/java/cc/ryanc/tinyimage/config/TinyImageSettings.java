@@ -14,6 +14,8 @@ public class TinyImageSettings {
 
     public static final List<String> DEFAULT_MEDIA_TYPES = List.of("image/png", "image/jpeg", "image/webp");
 
+    public static final List<String> DEFAULT_PRESERVE_METADATA = List.of("copyright", "creation", "location");
+
     public static final int DEFAULT_BACKUP_RETENTION_DAYS = 30;
 
     private String provider = "tinypng";
@@ -42,7 +44,7 @@ public class TinyImageSettings {
     @Nullable
     private Integer maxHeight = 2048;
 
-    private List<String> preserveMetadata = List.of();
+    private List<String> preserveMetadata = DEFAULT_PRESERVE_METADATA;
 
     public long minFileSizeBytes() {
         return Math.max(0L, minFileSizeKb) * 1024L;
@@ -123,7 +125,7 @@ public class TinyImageSettings {
         settings.setExcludedPolicyNames(List.of());
         settings.setExcludedGroupNames(List.of());
         settings.setResizeEnabled(false);
-        settings.setPreserveMetadata(List.of());
+        settings.setPreserveMetadata(DEFAULT_PRESERVE_METADATA);
         return settings;
     }
 }

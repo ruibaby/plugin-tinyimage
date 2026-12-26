@@ -37,7 +37,7 @@ export interface TrashActionResponse {
      * @type {string}
      * @memberof TrashActionResponse
      */
-    'lastError'?: string;
+    'lastError'?: string | null;
     /**
      * 
      * @type {number}

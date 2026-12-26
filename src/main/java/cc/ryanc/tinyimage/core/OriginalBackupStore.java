@@ -2,6 +2,7 @@ package cc.ryanc.tinyimage.core;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
 
@@ -15,6 +16,10 @@ public interface OriginalBackupStore {
 
     default Mono<StoredBackup> inspectForRecord(String recordName) {
         return Mono.empty();
+    }
+
+    default Mono<List<StoredBackup>> listBackups() {
+        return Mono.just(List.of());
     }
 
     Mono<Path> resolveReadableBackup(String backupFileName);

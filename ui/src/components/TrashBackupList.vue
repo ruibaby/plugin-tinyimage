@@ -22,6 +22,7 @@ import {
   VLoading,
   VPagination,
 } from '@halo-dev/components'
+import { utils } from '@halo-dev/ui-shared'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps<{
@@ -136,6 +137,36 @@ onBeforeUnmount(() => {
   }
 })
 
+const failedThumbKeys = ref<Record<string, boolean>>({})
+
+watch(items, () => {
+  failedThumbKeys.value = {}
+})
+
+const thumbKey = (record: CompressionRecordView, index: number) =>
+  `${record.recordName ?? record.attachmentName ?? index}:${record.permalink ?? ''}`
+
+const thumbnailUrl = (record: CompressionRecordView, index: number) => {
+  const permalink = record.permalink?.trim()
+  if (!permalink || failedThumbKeys.value[thumbKey(record, index)]) {
+    return null
+  }
+  return utils.attachment.getThumbnailUrl(permalink, 'S')
+}
+
+const handleThumbnailError = (event: Event, record: CompressionRecordView, index: number) => {
+  const permalink = record.permalink?.trim()
+  const img = event.target as HTMLImageElement | null
+  if (permalink && img && img.getAttribute('src') !== permalink) {
+    utils.attachment.handleThumbnailError(event, permalink)
+    return
+  }
+  failedThumbKeys.value = {
+    ...failedThumbKeys.value,
+    [thumbKey(record, index)]: true,
+  }
+}
+
 const backupTime = (record: CompressionRecordView) =>
   record.backupCreatedAt || record.finishedAt || null
 
@@ -144,7 +175,7 @@ const backupBytes = (record: CompressionRecordView) =>
 
 const attachmentRoute = (record: CompressionRecordView) => ({
   name: 'Attachments',
-  query: { keyword: record.displayName ?? '' },
+  query: { name: record.attachmentName ?? '' },
 })
 </script>
 
@@ -302,15 +333,24 @@ const attachmentRoute = (record: CompressionRecordView) => ({
             :aria-label="`选择 ${record.displayName || record.attachmentName || '备份'}`"
             @change="toggleSelectOne(record.recordName, $event)"
           />
-          <span class="ti-record__type">{{ mediaTypeLabel(record.mediaType) }}</span>
+          <img
+            v-if="thumbnailUrl(record, index)"
+            class="ti-record__thumb"
+            :src="thumbnailUrl(record, index)!"
+            :alt="record.displayName || record.attachmentName || ''"
+            loading="lazy"
+            decoding="async"
+            @error="handleThumbnailError($event, record, index)"
+          />
+          <span v-else class="ti-record__type">{{ mediaTypeLabel(record.mediaType) }}</span>
           <div class="ti-record__info">
             <RouterLink
-              v-if="canViewAttachments && record.displayName"
+              v-if="canViewAttachments && record.attachmentName"
               class="ti-record__name"
               :to="attachmentRoute(record)"
-              :title="record.displayName"
+              :title="record.displayName || record.attachmentName"
             >
-              {{ record.displayName }}
+              {{ record.displayName || record.attachmentName }}
             </RouterLink>
             <span v-else class="ti-record__name" :title="record.displayName ?? undefined">
               {{ record.displayName || record.attachmentName || '未命名附件' }}

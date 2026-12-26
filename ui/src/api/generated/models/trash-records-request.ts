@@ -25,6 +25,6 @@ export interface TrashRecordsRequest {
      * @type {Array<string>}
      * @memberof TrashRecordsRequest
      */
-    'recordNames'?: Array<string>;
+    'recordNames'?: Array<string> | null;
 }
 

@@ -211,59 +211,9 @@
     background: color-mix(in oklab, var(--ui-color-primary) 20%, transparent);
   }
 
-  .ti-view-tabs {
-    display: inline-flex;
-    align-self: flex-start;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    border: 1px solid var(--ui-color-border);
-    border-radius: var(--ui-radius-md);
-    background: var(--ui-color-surface-subtle);
-  }
-
-  .ti-view-tabs__item {
-    display: inline-flex;
+  .ti-view-switcher {
+    display: flex;
     align-items: center;
-    gap: 0.375rem;
-    height: var(--ui-control-height-sm);
-    padding: 0 0.75rem;
-    border: 0;
-    border-radius: var(--ui-radius-sm);
-    background: transparent;
-    color: var(--ui-color-foreground-muted);
-    font-size: var(--ui-control-font-size-sm);
-    font-weight: 500;
-    cursor: pointer;
-    transition:
-      background-color 150ms ease,
-      color 150ms ease;
-  }
-
-  .ti-view-tabs__item:hover {
-    color: var(--ui-color-foreground);
-  }
-
-  .ti-view-tabs__item--active {
-    background: var(--ui-color-surface);
-    color: var(--ui-color-foreground);
-    font-weight: 600;
-    box-shadow: var(--ui-shadow-xs);
-  }
-
-  .ti-view-tabs__icon {
-    width: 0.875rem;
-    height: 0.875rem;
-  }
-
-  .ti-view-tabs__badge {
-    padding: 0.0625rem 0.375rem;
-    border-radius: var(--ui-radius-sm);
-    background: var(--ui-color-surface-muted);
-    color: var(--ui-color-foreground-secondary);
-    font-size: 0.6875rem;
-    font-variant-numeric: tabular-nums;
-    font-weight: 500;
-    line-height: 1.4;
   }
 
   .ti-trash-summary {
@@ -306,54 +256,6 @@
     justify-content: space-between;
     gap: 0.625rem;
     width: 100%;
-  }
-
-  .ti-segmented {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 0.125rem;
-    padding: 0.1875rem;
-    border-radius: var(--ui-radius-md);
-    background: var(--ui-color-surface-muted);
-  }
-
-  .ti-segmented__item {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    height: 1.625rem;
-    padding: 0 0.625rem;
-    border: 0;
-    border-radius: var(--ui-radius-sm);
-    background: transparent;
-    color: var(--ui-color-foreground-muted);
-    font-size: var(--ui-control-font-size-sm);
-    font-weight: 500;
-    cursor: pointer;
-    transition:
-      background-color 150ms ease,
-      color 150ms ease;
-  }
-
-  .ti-segmented__item:hover {
-    color: var(--ui-color-foreground);
-  }
-
-  .ti-segmented__item--active {
-    background: var(--ui-color-surface);
-    color: var(--ui-color-foreground);
-    font-weight: 600;
-  }
-
-  .ti-segmented__count {
-    color: var(--ui-color-foreground-subtle);
-    font-size: 0.6875rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ti-segmented__count--danger {
-    color: var(--ui-color-danger-strong);
-    font-weight: 600;
   }
 
   .ti-toolbar__right {
@@ -464,6 +366,16 @@
     align-items: center;
     gap: 0.75rem;
     min-width: 0;
+  }
+
+  .ti-record__thumb {
+    flex: none;
+    width: 2.375rem;
+    height: 2.375rem;
+    border: 1px solid var(--ui-color-border);
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-color-surface-subtle);
+    object-fit: cover;
   }
 
   .ti-record__type {

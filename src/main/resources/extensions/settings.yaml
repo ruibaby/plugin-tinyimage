@@ -149,7 +149,10 @@ spec:
           key: preserveMetadata
           name: preserveMetadata
           label: 保留图片元数据
-          value: []
+          value:
+            - copyright
+            - creation
+            - location
           options:
             - label: 版权信息（Copyright）
               value: copyright
@@ -157,4 +160,4 @@ spec:
               value: creation
             - label: 拍摄位置（GPS Location，仅 JPEG/WebP）
               value: location
-          help: 默认移除冗余元数据以获得更高压缩率；仅支持该特性的平台生效
+          help: 默认保留图片元数据以避免在不知情的情况下清理版权、时间或位置信息；按需取消勾选可获得更高压缩率（PNG 自动忽略 GPS 位置，仅支持该特性的平台生效）

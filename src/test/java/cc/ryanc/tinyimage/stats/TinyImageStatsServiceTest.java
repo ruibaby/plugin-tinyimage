@@ -24,10 +24,13 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
+import run.halo.app.extension.ReactiveExtensionClient;
 
 class TinyImageStatsServiceTest {
 
@@ -145,10 +148,73 @@ class TinyImageStatsServiceTest {
         assertThat(refreshed.records()).isEmpty();
         verify(recordStore, times(1)).listAll();
 
-        // Mutation version change invalidates cached aggregate
+        // Mutation version change without listener falls back to reloading via listAll
         when(recordStore.mutationVersion()).thenReturn(2L);
         service.getStats(0).block();
         verify(recordStore, times(2)).listAll();
+    }
+
+    @Test
+    void updatesStatsIncrementallyViaRecordChangeListenerWithoutReloadingListAll() {
+        var listenerCaptor = ArgumentCaptor.forClass(CompressionRecordStore.RecordChangeListener.class);
+        verify(recordStore).addRecordChangeListener(listenerCaptor.capture());
+        var listener = listenerCaptor.getValue();
+
+        var provider = mock(CompressionProvider.class);
+        var capabilities = new ProviderCapabilities(Set.of("image/png"), 500L * 1024 * 1024, true, true, true, true);
+        when(provider.id()).thenReturn("tinypng");
+        when(provider.displayName()).thenReturn("TinyPNG");
+        when(provider.capabilities()).thenReturn(capabilities);
+        when(provider.supportedMediaTypes()).thenReturn(capabilities.supportedMediaTypes());
+        when(provider.monthlyQuotaLimit()).thenReturn(Mono.just(500));
+        when(providerRegistry.all()).thenReturn(List.of(provider));
+        when(jobService.resolveConfiguration())
+                .thenReturn(
+                        Mono.just(new CompressionJobService.Resolution(settings, provider, ProviderHealth.ready())));
+        when(jobService.computeLibraryCoverage(settings, provider))
+                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(2, 1, 1)));
+
+        var initial = record("a", "image/png", CompressionStatus.QUEUED, 1000L, null, null, null, null, null);
+        when(recordStore.mutationVersion()).thenReturn(1L);
+        when(recordStore.listAll()).thenReturn(Flux.just(initial));
+
+        var first = service.getStats(0).block();
+        assertThat(first).isNotNull();
+        assertThat(first.queuedCount()).isEqualTo(1);
+        assertThat(first.compressedCount()).isEqualTo(0);
+
+        // Simulate CompressionRecordStore incrementing mutationVersion and notifying listener
+        var updated = record("a", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 1, null, Instant.now());
+        when(recordStore.mutationVersion()).thenReturn(2L);
+        listener.onRecordSaved(updated);
+
+        var second = service.getStats(0).block();
+        assertThat(second).isNotNull();
+        assertThat(second.queuedCount()).isEqualTo(0);
+        assertThat(second.compressedCount()).isEqualTo(1);
+        assertThat(second.savedBytes()).isEqualTo(600);
+        verify(recordStore, times(1)).listAll();
+    }
+
+    @Test
+    void resolvesMissingPermalinkFromAttachmentClientForPageItems() {
+        var client = mock(ReactiveExtensionClient.class);
+        var serviceWithClient =
+                new TinyImageStatsService(jobService, providerRegistry, recordStore, quotaTracker, client);
+        var rec = record("a", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 1, null, Instant.now());
+        var attachment = new Attachment();
+        var status = new Attachment.AttachmentStatus();
+        status.setPermalink("/upload/a.png");
+        attachment.setStatus(status);
+        when(recordStore.listPage(null, null, null, 1, 20))
+                .thenReturn(Mono.just(new ListResult<>(1, 20, 1, List.of(rec))));
+        when(client.fetch(Attachment.class, "a")).thenReturn(Mono.just(attachment));
+
+        var page = serviceWithClient.listRecords(null, null, null, 1, 20).block();
+
+        assertThat(page).isNotNull();
+        assertThat(page.getItems()).hasSize(1);
+        assertThat(page.getItems().get(0).permalink()).isEqualTo("/upload/a.png");
     }
 
     @Test

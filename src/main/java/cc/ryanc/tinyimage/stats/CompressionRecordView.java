@@ -10,6 +10,7 @@ public record CompressionRecordView(
         @Schema(nullable = true) @Nullable String recordName,
         @Schema(nullable = true) @Nullable String attachmentName,
         @Schema(nullable = true) @Nullable String displayName,
+        @Schema(nullable = true) @Nullable String permalink,
         @Schema(nullable = true) @Nullable String mediaType,
         @Schema(requiredMode = REQUIRED) String provider,
         @Schema(requiredMode = REQUIRED) String status,

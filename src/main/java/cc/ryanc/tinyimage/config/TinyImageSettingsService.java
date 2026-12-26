@@ -106,7 +106,7 @@ public class TinyImageSettingsService {
             settings.setMaxHeight(null);
         }
         if (settings.getPreserveMetadata() == null) {
-            settings.setPreserveMetadata(List.of());
+            settings.setPreserveMetadata(TinyImageSettings.DEFAULT_PRESERVE_METADATA);
         } else {
             var normalizedPreserve = settings.getPreserveMetadata().stream()
                     .filter(StringUtils::hasText)

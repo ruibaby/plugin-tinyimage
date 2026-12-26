@@ -3,6 +3,7 @@ package cc.ryanc.tinyimage.provider.tinypng;
 import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
 import cc.ryanc.tinyimage.provider.CompressionException;
 import io.netty.channel.ChannelOption;
+import io.netty.handler.timeout.ReadTimeoutHandler;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -15,9 +16,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.FileSystemResource;
@@ -38,12 +41,15 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.client.PrematureCloseException;
+import reactor.netty.resources.ConnectionProvider;
+import reactor.util.retry.Retry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @Slf4j
 @Component
-public class TinyPngClient {
+public class TinyPngClient implements DisposableBean {
 
     public static final URI DEFAULT_BASE_URI = URI.create("https://api.tinify.com");
 
@@ -51,9 +57,25 @@ public class TinyPngClient {
 
     private static final int MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
 
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(20);
 
-    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(120);
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(180);
+
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(120);
+
+    private static final Duration POOL_MAX_IDLE_TIME = Duration.ofSeconds(20);
+
+    private static final Duration POOL_MAX_LIFE_TIME = Duration.ofSeconds(90);
+
+    private static final Duration POOL_EVICT_INTERVAL = Duration.ofSeconds(30);
+
+    private static final int UPLOAD_MAX_RETRIES = 1;
+
+    private static final int DOWNLOAD_MAX_RETRIES = 3;
+
+    private static final Duration DEFAULT_RETRY_BACKOFF = Duration.ofSeconds(1);
+
+    private static final Duration TEST_RETRY_BACKOFF = Duration.ofMillis(10);
 
     private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
 
@@ -61,19 +83,37 @@ public class TinyPngClient {
 
     private final URI shrinkUri;
 
+    private final ConnectionProvider connectionProvider;
+
     private final WebClient webClient;
+
+    private final Duration retryBackoff;
 
     @Autowired
     public TinyPngClient(Environment environment) {
-        this(resolveBaseUri(environment));
+        this(resolveBaseUri(environment), DEFAULT_RETRY_BACKOFF);
     }
 
     TinyPngClient(URI baseUri) {
+        this(baseUri, TEST_RETRY_BACKOFF);
+    }
+
+    TinyPngClient(URI baseUri, Duration retryBackoff) {
         this.baseUri = validateBaseUri(baseUri);
         this.shrinkUri = this.baseUri.resolve("/shrink");
-        var httpClient = HttpClient.create()
+        this.retryBackoff = retryBackoff == null ? DEFAULT_RETRY_BACKOFF : retryBackoff;
+        this.connectionProvider = ConnectionProvider.builder("tinyimage-tinypng")
+                .maxConnections(16)
+                .maxIdleTime(POOL_MAX_IDLE_TIME)
+                .maxLifeTime(POOL_MAX_LIFE_TIME)
+                .evictInBackground(POOL_EVICT_INTERVAL)
+                .build();
+        var httpClient = HttpClient.create(this.connectionProvider)
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) CONNECT_TIMEOUT.toMillis())
+                .option(ChannelOption.SO_KEEPALIVE, true)
                 .responseTimeout(RESPONSE_TIMEOUT)
+                .doOnConnected(conn -> conn.addHandlerLast(
+                        "tinyimageReadTimeout", new ReadTimeoutHandler(READ_TIMEOUT.toSeconds(), TimeUnit.SECONDS)))
                 .followRedirect(false);
         var strategies = ExchangeStrategies.builder()
                 .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(MAX_JSON_RESPONSE_BYTES))
@@ -82,6 +122,11 @@ public class TinyPngClient {
                 .clientConnector(new ReactorClientHttpConnector(httpClient))
                 .exchangeStrategies(strategies)
                 .build();
+    }
+
+    @Override
+    public void destroy() {
+        connectionProvider.disposeLater().subscribe();
     }
 
     /**
@@ -125,8 +170,9 @@ public class TinyPngClient {
                             .body(BodyInserters.fromResource(new FileSystemResource(sourceFile)))
                             .exchangeToMono(this::handleUploadResponse);
                 })
+                .retryWhen(uploadRetrySpec())
                 .onErrorMap(
-                        error -> error instanceof WebClientRequestException,
+                        error -> !(error instanceof CompressionException) && isTransportFailure(error),
                         error -> new CompressionException(
                                 CompressionErrorCodes.NETWORK_ERROR,
                                 CompressionException.ErrorScope.JOB,
@@ -178,12 +224,13 @@ public class TinyPngClient {
                             });
                 })
                 .onErrorMap(
-                        error -> error instanceof WebClientRequestException,
+                        error -> !(error instanceof CompressionException) && isTransportFailure(error),
                         error -> new CompressionException(
                                 CompressionErrorCodes.NETWORK_ERROR,
                                 CompressionException.ErrorScope.JOB,
                                 "无法从 TinyPNG 下载压缩结果",
-                                error));
+                                error))
+                .retryWhen(downloadRetrySpec("download"));
     }
 
     public Mono<TransformResponse> transformAndDownload(
@@ -243,12 +290,58 @@ public class TinyPngClient {
                             });
                 })
                 .onErrorMap(
-                        error -> error instanceof WebClientRequestException,
+                        error -> !(error instanceof CompressionException) && isTransportFailure(error),
                         error -> new CompressionException(
                                 CompressionErrorCodes.NETWORK_ERROR,
                                 CompressionException.ErrorScope.JOB,
                                 "无法从 TinyPNG 获取处理结果",
-                                error));
+                                error))
+                .retryWhen(downloadRetrySpec("transformAndDownload"));
+    }
+
+    private Retry uploadRetrySpec() {
+        return Retry.backoff(UPLOAD_MAX_RETRIES, retryBackoff)
+                .maxBackoff(retryBackoff.multipliedBy(2))
+                .filter(TinyPngClient::isRetryableUploadFailure)
+                .doBeforeRetry(signal -> log.warn(
+                        "Retrying TinyPNG upload attempt {}/{} after pre-response connection failure: {}",
+                        signal.totalRetries() + 1,
+                        UPLOAD_MAX_RETRIES,
+                        signal.failure().getMessage()))
+                .onRetryExhaustedThrow((spec, signal) -> signal.failure());
+    }
+
+    private Retry downloadRetrySpec(String operation) {
+        return Retry.backoff(DOWNLOAD_MAX_RETRIES, retryBackoff)
+                .maxBackoff(retryBackoff.multipliedBy(8))
+                .filter(TinyPngClient::isRetryableDownloadFailure)
+                .doBeforeRetry(signal -> log.warn(
+                        "Retrying TinyPNG {} attempt {}/{} after transient download failure: {}",
+                        operation,
+                        signal.totalRetries() + 1,
+                        DOWNLOAD_MAX_RETRIES,
+                        signal.failure().getMessage()))
+                .onRetryExhaustedThrow((spec, signal) -> signal.failure());
+    }
+
+    private static boolean isRetryableUploadFailure(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            if (current instanceof PrematureCloseException) {
+                var message = current.getMessage();
+                return message != null && message.contains("BEFORE response");
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isRetryableDownloadFailure(Throwable error) {
+        if (error instanceof CompressionException ce) {
+            return CompressionErrorCodes.NETWORK_ERROR.equals(ce.getCode());
+        }
+        return isTransportFailure(error);
     }
 
     private Mono<ValidationResponse> handleValidationResponse(ClientResponse response) {
@@ -411,8 +504,37 @@ public class TinyPngClient {
         if (error instanceof CompressionException compressionException) {
             return compressionException;
         }
+        log.warn(
+                "Failed while downloading or writing TinyPNG response to temp file ({}): {}",
+                error.getClass().getSimpleName(),
+                error.getMessage(),
+                error);
+        if (isTransportFailure(error)) {
+            return new CompressionException(
+                    CompressionErrorCodes.NETWORK_ERROR,
+                    CompressionException.ErrorScope.JOB,
+                    "下载 TinyPNG 压缩结果超时或连接中断",
+                    error);
+        }
         return new CompressionException(
                 CompressionErrorCodes.FILE_IO, CompressionException.ErrorScope.ATTACHMENT, "无法保存压缩结果", error);
+    }
+
+    private static boolean isTransportFailure(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            String name = current.getClass().getName();
+            if (current instanceof WebClientRequestException
+                    || name.startsWith("io.netty.")
+                    || name.startsWith("reactor.netty.")
+                    || name.startsWith("java.net.")
+                    || name.contains("TimeoutException")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private CompressionException mapHttpError(HttpStatusCode status, String body) {

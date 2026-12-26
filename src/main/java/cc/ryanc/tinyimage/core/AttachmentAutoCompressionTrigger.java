@@ -128,21 +128,13 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
                     };
                     return deleteRecordsAndBackups(name).doOnTerminate(release).doOnCancel(release);
                 })
-                .retryWhen(reactor.util.retry.Retry.fixedDelay(5, Duration.ofMillis(150))
-                        .filter(IllegalStateException.class::isInstance))
-                .onErrorResume(
-                        error -> error instanceof IllegalStateException
-                                || reactor.core.Exceptions.isRetryExhausted(error),
-                        error -> {
-                            log.debug(
-                                    "Proceeding with best-effort cleanup for deleted attachment {} after waiting for in-flight lock",
-                                    name);
-                            return deleteRecordsAndBackups(name);
-                        });
+                .retryWhen(reactor.util.retry.Retry.backoff(30, Duration.ofMillis(500))
+                        .maxBackoff(Duration.ofSeconds(10))
+                        .filter(IllegalStateException.class::isInstance));
         trackSubscription(
                 cleanup,
                 error -> log.warn(
-                        "Failed to clean up compression records for deleted attachment {}: {}",
+                        "Failed to clean up compression records for deleted attachment {} (deferred to later cleanup): {}",
                         name,
                         error.getMessage()));
     }
@@ -151,11 +143,26 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         return recordStore
                 .listByAttachmentName(attachmentName)
                 .flatMap(record -> {
+                    var recordName = record.getMetadata() == null
+                            ? null
+                            : record.getMetadata().getName();
                     var backupFile =
                             record.getSpec() == null ? null : record.getSpec().getBackupFileName();
-                    return originalBackupStore.delete(backupFile).onErrorResume(ignored -> Mono.empty());
+                    Mono<Void> deleteBackup =
+                            StringUtils.hasText(backupFile) ? originalBackupStore.delete(backupFile) : Mono.empty();
+                    return deleteBackup
+                            .then(Mono.defer(() -> recordStore.deleteByName(recordName)))
+                            .onErrorResume(error -> {
+                                log.warn(
+                                        "Keeping compression record {} for deleted attachment {} because backup file {} could not be deleted: {}",
+                                        recordName,
+                                        attachmentName,
+                                        backupFile,
+                                        error.getMessage());
+                                return Mono.empty();
+                            });
                 })
-                .then(recordStore.deleteByAttachmentName(attachmentName));
+                .then();
     }
 
     @Override
