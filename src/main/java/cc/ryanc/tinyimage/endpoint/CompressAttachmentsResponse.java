@@ -1,4 +1,13 @@
 package cc.ryanc.tinyimage.endpoint;
 
+import static io.swagger.v3.oas.annotations.media.Schema.RequiredMode.REQUIRED;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
 public record CompressAttachmentsResponse(
-        boolean scanAll, int total, int queued, int skipped, int unsupported, int notFound) {}
+        @Schema(requiredMode = REQUIRED) boolean scanAll,
+        @Schema(requiredMode = REQUIRED) int total,
+        @Schema(requiredMode = REQUIRED) int queued,
+        @Schema(requiredMode = REQUIRED) int skipped,
+        @Schema(requiredMode = REQUIRED) int unsupported,
+        @Schema(requiredMode = REQUIRED) int notFound) {}

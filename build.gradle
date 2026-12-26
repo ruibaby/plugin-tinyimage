@@ -43,6 +43,39 @@ halo {
     version = '2.28'
 }
 
+haloPlugin {
+    openApi {
+        // Workaround for halo-gradle-plugin#55 on Halo 2.28+: reuse a running Halo server
+        // (e.g. `./gradlew haloServer` or an isolated instance passed via `-PapiDocsUrl=...`).
+        useExistingServer = true
+        if (project.hasProperty('apiDocsUrl')) {
+            apiDocsUrl = project.property('apiDocsUrl').toString()
+        }
+        groupingRules {
+            tinyimageV1alpha1 {
+                displayName = 'TinyImage Console API'
+                pathsToMatch = ['/apis/console.api.tinyimage.halo.run/v1alpha1/**']
+            }
+        }
+        groupedApiMappings = [
+            '/v3/api-docs/tinyimageV1alpha1': 'tinyimageV1alpha1.json'
+        ]
+        generator {
+            outputDir = file("${projectDir}/ui/src/api/generated")
+            additionalProperties = [
+                useES6: true,
+                useSingleRequestParameter: true,
+                withSeparateModelsAndApi: true,
+                apiPackage: 'api',
+                modelPackage: 'models'
+            ]
+            typeMappings = [
+                set: 'Array'
+            ]
+        }
+    }
+}
+
 spotless {
     java {
         palantirJavaFormat("2.90.0").formatJavadoc(true)

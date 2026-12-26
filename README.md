@@ -109,6 +109,9 @@ tinyimage:
 ## 构建与检查
 
 ```bash
+# 重新生成前端 TypeScript API Client（先启动 ./gradlew haloServer，或通过 -PapiDocsUrl 指定运行中的 Halo 服务地址）
+./gradlew generateApiClient
+
 # 后端格式化检查、单测与完整打包（含前端构建）
 ./gradlew spotlessCheck check build
 

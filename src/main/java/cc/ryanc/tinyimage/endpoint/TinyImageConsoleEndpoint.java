@@ -36,7 +36,7 @@ import run.halo.app.extension.ListResult;
 @RequiredArgsConstructor
 public class TinyImageConsoleEndpoint implements CustomEndpoint {
 
-    private static final String TAG = "console.api.tinyimage.halo.run/v1alpha1/TinyImage";
+    private static final String TAG = "TinyImageV1alpha1Console";
 
     private static final int MAX_ATTACHMENT_NAMES = 500;
 
@@ -61,6 +61,7 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("limit")
+                                        .implementation(Integer.class)
                                         .required(false)
                                         .description("Maximum recent records to embed (0 to 100)."))
                                 .response(responseBuilder().implementation(TinyImageStats.class)))
@@ -73,28 +74,33 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("page")
+                                        .implementation(Integer.class)
                                         .required(false)
                                         .description("1-based page number."))
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("size")
+                                        .implementation(Integer.class)
                                         .required(false)
                                         .description("Page size, from 1 to 100."))
                                 .parameter(
                                         parameterBuilder()
                                                 .in(ParameterIn.QUERY)
                                                 .name("status")
+                                                .implementation(String.class)
                                                 .required(false)
                                                 .description(
-                                                        "Filter by status: compressed, skipped, failed, queued, running, processing."))
+                                                        "Filter by status: compressed, skipped, restored, failed, queued, running, processing."))
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("provider")
+                                        .implementation(String.class)
                                         .required(false)
                                         .description("Filter by provider ID."))
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("keyword")
+                                        .implementation(String.class)
                                         .required(false)
                                         .description("Filter by attachment display name."))
                                 .response(responseBuilder()
@@ -108,16 +114,19 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("page")
+                                        .implementation(Integer.class)
                                         .required(false)
                                         .description("1-based page number."))
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("size")
+                                        .implementation(Integer.class)
                                         .required(false)
                                         .description("Page size, from 1 to 100."))
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("keyword")
+                                        .implementation(String.class)
                                         .required(false)
                                         .description("Filter by attachment display name."))
                                 .response(responseBuilder()

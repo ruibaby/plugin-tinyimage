@@ -124,8 +124,8 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     monthUsageCount: 18,
     monthlyQuotaLimit: 500,
     usageMonth: '2026-12',
-    queueHaltedCode: null,
-    queueHaltedMessage: null,
+    queueHaltedCode: undefined,
+    queueHaltedMessage: undefined,
     generatedAt: '2026-12-26T00:00:00Z',
     records: [],
     ...overrides,
@@ -180,6 +180,7 @@ function makeRecordsPage(): CompressionRecordListResult {
         errorCode: 'rate_limited',
         errorMessage: 'TinyPNG 请求过于频繁，请稍后重试',
         finishedAt: '2026-12-26T08:01:00Z',
+        backupAvailable: false,
       },
     ],
   }
