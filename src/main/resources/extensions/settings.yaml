@@ -1,0 +1,38 @@
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  name: tinyimage-settings
+spec:
+  forms:
+    - group: basic
+      label: 压缩设置
+      formSchema:
+        - $formkit: select
+          name: provider
+          label: 压缩平台
+          value: tinypng
+          options:
+            - label: TinyPNG
+              value: tinypng
+          help: 用于执行图片压缩的第三方平台
+        - $formkit: secret
+          name: apiKeySecretName
+          label: API Key
+          descriptionPreset: TinyPNG API Key
+          requiredKeys:
+            - key: apiKey
+              help: TinyPNG API Key
+          help: 选择或创建包含 apiKey 的密钥
+        - $formkit: switch
+          name: autoCompress
+          label: 上传后自动压缩
+          value: true
+          help: 上传完成后在后台异步压缩，不阻塞上传
+        - $formkit: number
+          name: maxConcurrency
+          label: 并发压缩数
+          value: 2
+          min: 1
+          max: 4
+          step: 1
+          help: 同时处理的图片数量，建议保持 1-2 以降低触发限流的概率

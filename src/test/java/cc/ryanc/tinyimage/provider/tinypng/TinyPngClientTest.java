@@ -1,0 +1,261 @@
+package cc.ryanc.tinyimage.provider.tinypng;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class TinyPngClientTest {
+
+    private static final String API_KEY = "test-api-key";
+
+    private static final String UPLOAD_BODY = """
+            {
+              "input": {"size": 10, "type": "image/png"},
+              "output": {"size": 7, "type": "image/png", "width": 100, "height": 50}
+            }
+            """;
+
+    private HttpServer server;
+
+    private URI baseUri;
+
+    private final AtomicReference<StubResponse> uploadResponse = new AtomicReference<>();
+
+    private final AtomicReference<StubResponse> downloadResponse = new AtomicReference<>();
+
+    private final AtomicReference<String> uploadAuthorization = new AtomicReference<>();
+
+    private final AtomicReference<String> downloadAuthorization = new AtomicReference<>();
+
+    private final AtomicReference<byte[]> uploadBody = new AtomicReference<>();
+
+    private Path sourceFile;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        uploadResponse.set(
+                StubResponse.json(200, UPLOAD_BODY, Map.of("Location", "/output/abc", "Compression-Count", "42")));
+        downloadResponse.set(StubResponse.raw(200, new byte[] {1, 2, 3, 4, 5, 6, 7}));
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        baseUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        sourceFile = Files.createTempFile("tinyimage-source-", ".png");
+        Files.write(sourceFile, new byte[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    }
+
+    @AfterEach
+    void tearDown() throws IOException {
+        server.stop(0);
+        Files.deleteIfExists(sourceFile);
+    }
+
+    @Test
+    void uploadsWithBasicAuthAndDownloadsCompressedResult() throws IOException {
+        var client = new TinyPngClient(baseUri);
+
+        var upload = client.upload(sourceFile, "image/png", API_KEY).block();
+
+        assertThat(upload).isNotNull();
+        assertThat(upload.inputSize()).isEqualTo(10);
+        assertThat(upload.outputSize()).isEqualTo(7);
+        assertThat(upload.outputType()).isEqualTo("image/png");
+        assertThat(upload.outputWidth()).isEqualTo(100);
+        assertThat(upload.outputHeight()).isEqualTo(50);
+        assertThat(upload.usageCount()).isEqualTo(42);
+        assertThat(upload.location()).isEqualTo(URI.create(baseUri + "/output/abc"));
+        assertThat(uploadAuthorization.get()).isEqualTo(basicAuth("api", API_KEY));
+        assertThat(uploadBody.get()).containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+
+        var downloaded =
+                client.download(upload.location(), API_KEY, upload.outputSize()).block();
+
+        assertThat(downloaded).isNotNull();
+        assertThat(Files.readAllBytes(downloaded)).containsExactly(1, 2, 3, 4, 5, 6, 7);
+        assertThat(downloadAuthorization.get()).isEqualTo(basicAuth("api", API_KEY));
+        Files.deleteIfExists(downloaded);
+    }
+
+    @Test
+    void mapsInvalidApiKey() {
+        uploadResponse.set(StubResponse.json(401, "{\"message\":\"Unauthorized\"}"));
+
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.INVALID_API_KEY);
+    }
+
+    @Test
+    void mapsQuotaExhaustedAndRateLimited() {
+        uploadResponse.set(StubResponse.json(429, "{\"message\":\"Your monthly limit is exhausted\"}"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.QUOTA_EXHAUSTED);
+
+        uploadResponse.set(StubResponse.json(429, "{\"message\":\"Too many requests\"}"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.RATE_LIMITED);
+    }
+
+    @Test
+    void mapsInvalidImageUnsupportedMediaTypeAndUpstreamFailures() {
+        uploadResponse.set(StubResponse.json(400, "{\"message\":\"Bad image\"}"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.INVALID_IMAGE);
+
+        uploadResponse.set(StubResponse.json(415, "{\"message\":\"Unsupported\"}"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.UNSUPPORTED_MEDIA_TYPE);
+
+        uploadResponse.set(StubResponse.json(503, "{\"message\":\"Unavailable\"}"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+
+        uploadResponse.set(StubResponse.json(200, "not-json"));
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    void rejectsCrossOriginResultLocation() {
+        uploadResponse.set(StubResponse.json(
+                200, UPLOAD_BODY, Map.of("Location", "https://evil.example/output/abc", "Compression-Count", "1")));
+
+        assertCompressionError(
+                () -> new TinyPngClient(baseUri)
+                        .upload(sourceFile, "image/png", API_KEY)
+                        .block(),
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    void mapsExpiredResultAndDownloadSizeMismatch() {
+        var client = new TinyPngClient(baseUri);
+        downloadResponse.set(StubResponse.json(404, "{\"message\":\"Not found\"}"));
+
+        assertCompressionError(
+                () -> client.download(baseUri.resolve("/output/abc"), API_KEY, 7)
+                        .block(),
+                CompressionErrorCodes.RESULT_EXPIRED);
+
+        downloadResponse.set(StubResponse.raw(200, new byte[] {1, 2, 3}));
+        assertCompressionError(
+                () -> client.download(baseUri.resolve("/output/abc"), API_KEY, 7)
+                        .block(),
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    void allowsOnlyPrivateBaseUrlOverride() {
+        var defaultClient = new TinyPngClient(
+                new MockEnvironment().withProperty("tinyimage.tinypng.base-url", "https://example.com"));
+        assertThat(ReflectionTestUtils.getField(defaultClient, "baseUri")).isEqualTo(TinyPngClient.DEFAULT_BASE_URI);
+
+        var invalidClient =
+                new TinyPngClient(new MockEnvironment().withProperty("tinyimage.tinypng.base-url", "not a uri"));
+        assertThat(ReflectionTestUtils.getField(invalidClient, "baseUri")).isEqualTo(TinyPngClient.DEFAULT_BASE_URI);
+
+        var overrideClient = new TinyPngClient(
+                new MockEnvironment().withProperty("tinyimage.tinypng.base-url", "http://127.0.0.1:18080"));
+        assertThat(ReflectionTestUtils.getField(overrideClient, "baseUri"))
+                .isEqualTo(URI.create("http://127.0.0.1:18080"));
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        if ("/shrink".equals(exchange.getRequestURI().getPath())) {
+            uploadAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            uploadBody.set(exchange.getRequestBody().readAllBytes());
+            writeResponse(exchange, uploadResponse.get());
+            return;
+        }
+        if (exchange.getRequestURI().getPath().startsWith("/output/")) {
+            downloadAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            writeResponse(exchange, downloadResponse.get());
+            return;
+        }
+        writeResponse(exchange, StubResponse.json(404, "{}"));
+    }
+
+    private static void writeResponse(HttpExchange exchange, StubResponse response) throws IOException {
+        response.headers()
+                .forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
+        exchange.getResponseHeaders().set("Content-Type", response.contentType());
+        exchange.sendResponseHeaders(response.status(), response.body().length);
+        try (var output = exchange.getResponseBody()) {
+            output.write(response.body());
+        }
+    }
+
+    private static void assertCompressionError(ThrowingRunnable action, String expectedCode) {
+        assertThatThrownBy(action::run)
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(expectedCode));
+    }
+
+    private static String basicAuth(String username, String password) {
+        var credentials = username + ":" + password;
+        return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private record StubResponse(int status, byte[] body, Map<String, String> headers) {
+
+        static StubResponse json(int status, String body) {
+            return json(status, body, Map.of());
+        }
+
+        static StubResponse json(int status, String body, Map<String, String> headers) {
+            return new StubResponse(status, body.getBytes(StandardCharsets.UTF_8), headers);
+        }
+
+        static StubResponse raw(int status, byte[] body) {
+            return new StubResponse(status, body, Map.of());
+        }
+
+        String contentType() {
+            return headers.containsKey("Content-Type") ? headers.get("Content-Type") : "application/json";
+        }
+    }
+}

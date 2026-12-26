@@ -1,0 +1,24 @@
+# Refer https://docs.halo.run/developer-guide/plugin/basics/manifest
+
+apiVersion: plugin.halo.run/v1alpha1
+kind: Plugin
+metadata:
+  # The name defines how the plugin is invoked, A unique name
+  name: tinyimage
+spec:
+  enabled: true
+  requires: ">=2.28.0"
+  author:
+    name: ryanwang
+    website: https://github.com/ryanwang
+  logo: logo.png
+  settingName: tinyimage-settings
+  configMapName: tinyimage-configmap
+  homepage: https://github.com/ryanwang/tinyimage#readme
+  repo: https://github.com/ryanwang/tinyimage
+  issues: https://github.com/ryanwang/tinyimage/issues
+  displayName: "TinyImage"
+  description: "为附件库提供 TinyPNG 图片压缩、上传后自动压缩与压缩统计"
+  license:
+    - name: "GPL-3.0"
+      url: "https://github.com/ryanwang/tinyimage/blob/main/LICENSE"

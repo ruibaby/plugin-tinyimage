@@ -1,0 +1,253 @@
+package cc.ryanc.tinyimage.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import cc.ryanc.tinyimage.extension.CompressionRecord;
+import cc.ryanc.tinyimage.provider.CompressionProvider;
+import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
+import cc.ryanc.tinyimage.provider.CompressionRequest;
+import cc.ryanc.tinyimage.provider.CompressionResult;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.extension.Metadata;
+import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.infra.BackupRootGetter;
+
+class AttachmentCompressionServiceTest {
+
+    private static final String ATTACHMENT_NAME = "attachment-1";
+
+    private static final String RECORD_NAME = "record-1";
+
+    private static final String PROVIDER_ID = "tinypng";
+
+    @TempDir
+    Path tempDir;
+
+    private Path sourceFile;
+
+    private ReactiveExtensionClient client;
+
+    private CompressionProvider provider;
+
+    private CompressionRecordStore recordStore;
+
+    private AttachmentCompressionService service;
+
+    private boolean updateFails;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        var workDir = tempDir.resolve("workdir");
+        var backupRoot = workDir.resolve("backup");
+        var attachmentsRoot = workDir.resolve("attachments");
+        Files.createDirectories(backupRoot);
+        Files.createDirectories(attachmentsRoot.resolve("images"));
+        sourceFile = attachmentsRoot.resolve("images/original.png");
+        Files.writeString(sourceFile, "original-image-content");
+        var backupRootGetter = mock(BackupRootGetter.class);
+        when(backupRootGetter.get()).thenReturn(backupRoot);
+        var localStore = new LocalAttachmentStore(backupRootGetter);
+
+        client = mock(ReactiveExtensionClient.class);
+        provider = mock(CompressionProvider.class);
+        recordStore = mock(CompressionRecordStore.class);
+        var registry = mock(CompressionProviderRegistry.class);
+        when(registry.find(PROVIDER_ID)).thenReturn(Optional.of(provider));
+        when(provider.supports("image/png")).thenReturn(true);
+        when(client.fetch(Attachment.class, ATTACHMENT_NAME)).thenAnswer(invocation -> Mono.just(copyAttachment()));
+        when(client.update(any(Attachment.class))).thenAnswer(invocation -> {
+            if (updateFails) {
+                return Mono.error(new IllegalStateException("update failed"));
+            }
+            return Mono.just(invocation.getArgument(0));
+        });
+        when(recordStore.markRunning(eq(RECORD_NAME), any(Instant.class))).thenReturn(Mono.just(record()));
+        when(recordStore.markCompressed(
+                        anyString(),
+                        anyString(),
+                        anyLong(),
+                        anyLong(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
+                .thenReturn(Mono.just(record()));
+        when(recordStore.markSkipped(
+                        anyString(),
+                        anyString(),
+                        anyLong(),
+                        anyLong(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
+                .thenReturn(Mono.just(record()));
+        when(recordStore.markFailed(anyString(), anyString(), anyString())).thenReturn(Mono.just(record()));
+        when(recordStore.markCompressedFromAttachment(anyString(), anyString(), any(Attachment.class)))
+                .thenReturn(Mono.just(record()));
+
+        service = new AttachmentCompressionService(client, registry, recordStore, localStore);
+    }
+
+    @Test
+    void replacesFileUpdatesSizeAndAnnotationsWhenSmaller() throws IOException {
+        var compressed = Files.createTempFile("tinyimage-result-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(Files.readString(sourceFile)).isEqualTo("small");
+        var captor = ArgumentCaptor.forClass(Attachment.class);
+        verify(client).update(captor.capture());
+        var updated = captor.getValue();
+        assertThat(updated.getSpec().getSize()).isEqualTo(5);
+        assertThat(updated.getMetadata().getAnnotations())
+                .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_COMPRESSED)
+                .containsEntry(AttachmentMetadata.PROVIDER, PROVIDER_ID)
+                .containsEntry(AttachmentMetadata.ORIGINAL_SIZE, "22")
+                .containsEntry(AttachmentMetadata.SAVED_BYTES, "17");
+        verify(recordStore)
+                .markCompressed(
+                        eq(RECORD_NAME),
+                        eq(PROVIDER_ID),
+                        eq(22L),
+                        eq(5L),
+                        eq(100),
+                        eq(80),
+                        eq(100),
+                        eq(80),
+                        eq(12),
+                        eq("2026-12"),
+                        any(Instant.class),
+                        any(Instant.class));
+    }
+
+    @Test
+    void keepsOriginalFileAndMarksSkippedWhenNotImproved() throws IOException {
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, null, "image/png", 22, 30, 100, 80, 100, 80, 12, "2026-12")));
+
+        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
+        var captor = ArgumentCaptor.forClass(Attachment.class);
+        verify(client).update(captor.capture());
+        assertThat(captor.getValue().getSpec().getSize()).isEqualTo(22);
+        assertThat(captor.getValue().getMetadata().getAnnotations())
+                .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_SKIPPED)
+                .containsEntry(AttachmentMetadata.SAVED_BYTES, "0");
+        verify(recordStore)
+                .markSkipped(
+                        eq(RECORD_NAME),
+                        eq(PROVIDER_ID),
+                        eq(22L),
+                        eq(30L),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(12),
+                        eq("2026-12"),
+                        any(Instant.class),
+                        any(Instant.class));
+    }
+
+    @Test
+    void rollsBackFileWhenAttachmentUpdateFails() throws IOException {
+        updateFails = true;
+        var compressed = Files.createTempFile("tinyimage-result-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
+        verify(recordStore).markFailed(eq(RECORD_NAME), eq("unknown"), anyString());
+        verify(recordStore, never())
+                .markCompressed(
+                        anyString(),
+                        anyString(),
+                        anyLong(),
+                        anyLong(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
+        assertThat(compressed).doesNotExist();
+    }
+
+    @Test
+    void skipsCompressionWhenAttachmentIsAlreadyCompressed() throws IOException {
+        var existing = copyAttachment();
+        AttachmentMetadata.markCompressed(existing, PROVIDER_ID, 22, 5, Instant.now());
+        when(client.fetch(Attachment.class, ATTACHMENT_NAME)).thenReturn(Mono.just(existing));
+
+        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        verify(provider, never()).compress(any());
+        verify(recordStore).markCompressedFromAttachment(RECORD_NAME, PROVIDER_ID, existing);
+        assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
+    }
+
+    private Attachment copyAttachment() {
+        var attachment = new Attachment();
+        var metadata = new Metadata();
+        metadata.setName(ATTACHMENT_NAME);
+        var annotations = new HashMap<String, String>();
+        annotations.put("storage.halo.run/local-relative-path", "images/original.png");
+        metadata.setAnnotations(annotations);
+        attachment.setMetadata(metadata);
+        var spec = new Attachment.AttachmentSpec();
+        spec.setDisplayName("original.png");
+        spec.setMediaType("image/png");
+        spec.setSize(22L);
+        attachment.setSpec(spec);
+        return attachment;
+    }
+
+    private static CompressionRecord record() {
+        var record = new CompressionRecord();
+        var metadata = new Metadata();
+        metadata.setName(RECORD_NAME);
+        record.setMetadata(metadata);
+        record.setSpec(new CompressionRecord.CompressionRecordSpec());
+        return record;
+    }
+}
