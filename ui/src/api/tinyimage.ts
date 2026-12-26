@@ -3,6 +3,30 @@ import axios from 'axios'
 
 const API_BASE = '/apis/console.api.tinyimage.halo.run/v1alpha1'
 
+export interface ProviderCapabilities {
+  supportedMediaTypes: string[]
+  maxInputSizeBytes: number
+  supportsResize: boolean
+  supportsPreserveMetadata: boolean
+  supportsConnectionTest: boolean
+  tracksMonthlyQuota: boolean
+}
+
+export interface ProviderSummary {
+  id: string
+  displayName: string
+  settingGroup: string
+  capabilities: ProviderCapabilities
+}
+
+export interface FormatBreakdown {
+  mediaType: string
+  count: number
+  originalBytes: number
+  savedBytes: number
+  savedPercent: number
+}
+
 export interface CompressionRecordView {
   recordName?: string | null
   attachmentName?: string | null
@@ -18,6 +42,7 @@ export interface CompressionRecordView {
   originalHeight?: number | null
   compressedWidth?: number | null
   compressedHeight?: number | null
+  resized: boolean
   usageCount?: number | null
   usageMonth?: string | null
   errorCode?: string | null
@@ -28,24 +53,54 @@ export interface CompressionRecordView {
   durationMs?: number | null
 }
 
+export interface CompressionRecordListResult {
+  page: number
+  size: number
+  total: number
+  totalPages: number
+  first: boolean
+  last: boolean
+  hasNext: boolean
+  hasPrevious: boolean
+  items: CompressionRecordView[]
+}
+
 export interface TinyImageStats {
   providerId: string
   providerName: string
+  settingGroup: string
   configured: boolean
   configurationCode: string
+  configurationMessage: string
+  capabilities?: ProviderCapabilities | null
+  availableProviders: ProviderSummary[]
   autoCompress: boolean
   maxConcurrency: number
+  minFileSizeKb: number
+  enabledMediaTypes: string[]
+  resizeEnabled: boolean
+  maxWidth?: number | null
+  maxHeight?: number | null
+  preserveMetadata: string[]
   supportedMediaTypes: string[]
   totalOperations: number
   compressedCount: number
   skippedCount: number
   failedCount: number
   processingCount: number
+  queuedCount: number
+  runningCount: number
+  eligibleLibraryCount: number
+  unprocessedLibraryCount: number
   savedBytes: number
   compressedOriginalBytes: number
   averageSavedPercent: number
+  formatBreakdown: FormatBreakdown[]
   monthUsageCount: number
+  monthlyQuotaLimit?: number | null
   usageMonth: string
+  queueHaltedCode?: string | null
+  queueHaltedMessage?: string | null
   generatedAt: string
   records: CompressionRecordView[]
 }
@@ -53,6 +108,7 @@ export interface TinyImageStats {
 export interface CompressAttachmentsRequest {
   attachmentNames?: string[]
   scanAll?: boolean
+  retryFailed?: boolean
 }
 
 export interface CompressAttachmentsResponse {
@@ -64,9 +120,56 @@ export interface CompressAttachmentsResponse {
   notFound: number
 }
 
-export async function fetchTinyImageStats(limit = 20): Promise<TinyImageStats> {
+export interface CancelJobsResponse {
+  cancelled: number
+  running: number
+}
+
+export interface ConnectionTestResult {
+  providerId: string
+  providerName: string
+  ok: boolean
+  code: string
+  message: string
+  usageCount?: number | null
+  usageMonth?: string | null
+  monthlyQuotaLimit?: number | null
+}
+
+export interface FetchRecordsParams {
+  page?: number
+  size?: number
+  status?: string
+  provider?: string
+  keyword?: string
+}
+
+export async function fetchTinyImageStats(limit = 0): Promise<TinyImageStats> {
   const { data } = await axiosInstance.get<TinyImageStats>(`${API_BASE}/stats`, {
     params: { limit },
+    mute: true,
+  })
+  return data
+}
+
+export async function fetchTinyImageRecords(
+  params: FetchRecordsParams = {},
+): Promise<CompressionRecordListResult> {
+  const query: Record<string, string | number> = {
+    page: params.page ?? 1,
+    size: params.size ?? 20,
+  }
+  if (params.status && params.status !== 'all') {
+    query.status = params.status
+  }
+  if (params.provider) {
+    query.provider = params.provider
+  }
+  if (params.keyword?.trim()) {
+    query.keyword = params.keyword.trim()
+  }
+  const { data } = await axiosInstance.get<CompressionRecordListResult>(`${API_BASE}/records`, {
+    params: query,
     mute: true,
   })
   return data
@@ -78,6 +181,24 @@ export async function compressAttachments(
   const { data } = await axiosInstance.post<CompressAttachmentsResponse>(
     `${API_BASE}/attachments/-/compress`,
     payload,
+    { mute: true },
+  )
+  return data
+}
+
+export async function cancelTinyImageJobs(): Promise<CancelJobsResponse> {
+  const { data } = await axiosInstance.post<CancelJobsResponse>(
+    `${API_BASE}/jobs/-/cancel`,
+    undefined,
+    { mute: true },
+  )
+  return data
+}
+
+export async function testTinyImageProvider(): Promise<ConnectionTestResult> {
+  const { data } = await axiosInstance.post<ConnectionTestResult>(
+    `${API_BASE}/providers/-/test`,
+    undefined,
     { mute: true },
   )
   return data

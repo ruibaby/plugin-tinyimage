@@ -2,6 +2,8 @@ package cc.ryanc.tinyimage.core;
 
 import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
 import cc.ryanc.tinyimage.provider.CompressionException;
+import cc.ryanc.tinyimage.provider.CompressionOptions;
+import cc.ryanc.tinyimage.provider.CompressionProvider;
 import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.CompressionRequest;
 import cc.ryanc.tinyimage.provider.CompressionResult;
@@ -11,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -22,17 +25,26 @@ import run.halo.app.extension.ReactiveExtensionClient;
 @RequiredArgsConstructor
 public class AttachmentCompressionService {
 
-    private static final long TINYPNG_MAX_INPUT_BYTES = 500L * 1024 * 1024;
-
     private final ReactiveExtensionClient client;
+
+    private final ExtensionUpdateHelper updateHelper;
 
     private final CompressionProviderRegistry providerRegistry;
 
     private final CompressionRecordStore recordStore;
 
-    private final LocalAttachmentStore localStore;
+    private final AttachmentContentStore contentStore;
 
-    public Mono<Void> process(String recordName, String attachmentName, String providerId) {
+    public Mono<ProcessOutcome> process(String recordName, String attachmentName, String providerId) {
+        return process(recordName, attachmentName, providerId, CompressionOptions.defaults(), false);
+    }
+
+    public Mono<ProcessOutcome> process(
+            String recordName,
+            String attachmentName,
+            String providerId,
+            CompressionOptions options,
+            boolean willRetryOnRateLimit) {
         var startedAt = Instant.now();
         return recordStore
                 .markRunning(recordName, startedAt)
@@ -43,13 +55,19 @@ public class AttachmentCompressionService {
                                 CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
                                 CompressionException.ErrorScope.ATTACHMENT,
                                 "附件不存在")))
-                        .flatMap(attachment -> processAttachment(recordName, attachment, providerId, startedAt)))
-                .onErrorResume(error -> handleFailure(recordName, attachmentName, providerId, error))
-                .then();
+                        .flatMap(attachment ->
+                                processAttachment(recordName, attachment, providerId, options, startedAt)))
+                .thenReturn(ProcessOutcome.completed())
+                .onErrorResume(
+                        error -> handleFailure(recordName, attachmentName, providerId, error, willRetryOnRateLimit));
     }
 
     private Mono<Void> processAttachment(
-            String recordName, Attachment attachment, String providerId, Instant startedAt) {
+            String recordName,
+            Attachment attachment,
+            String providerId,
+            CompressionOptions options,
+            Instant startedAt) {
         var attachmentName = attachment.getMetadata().getName();
         var status = AttachmentMetadata.normalizeStatus(AttachmentMetadata.status(attachment));
         if (AttachmentMetadata.STATUS_COMPRESSED.equals(status)) {
@@ -78,28 +96,29 @@ public class AttachmentCompressionService {
             throw new CompressionException(
                     CompressionErrorCodes.UNSUPPORTED_MEDIA_TYPE,
                     CompressionException.ErrorScope.ATTACHMENT,
-                    "仅支持 PNG、JPEG 和 WebP 图片");
+                    "当前平台不支持该图片格式");
         }
-        if (!localStore.isLocal(attachment)) {
+        if (!contentStore.supports(attachment)) {
             throw new CompressionException(
                     CompressionErrorCodes.STORAGE_UNSUPPORTED,
                     CompressionException.ErrorScope.ATTACHMENT,
                     "当前存储策略不支持直接压缩");
         }
-        var normalizedMediaType = cc.ryanc.tinyimage.provider.CompressionProvider.normalizeMediaType(mediaType);
+        var normalizedMediaType = CompressionProvider.normalizeMediaType(mediaType);
         var fileName = attachment.getSpec() == null
                 ? attachmentName
                 : attachment.getSpec().getDisplayName();
-        return localStore
-                .resolve(attachment)
+        return contentStore
+                .resolveReadableFile(attachment)
                 .flatMap(sourceFile -> readFileSize(sourceFile).flatMap(originalSize -> {
-                    validateOriginalSize(originalSize);
+                    validateOriginalSize(provider, originalSize);
                     var request = new CompressionRequest(
                             attachmentName,
                             fileName == null ? attachmentName : fileName,
                             normalizedMediaType,
                             sourceFile,
-                            originalSize);
+                            originalSize,
+                            options == null ? CompressionOptions.defaults() : options);
                     return provider.compress(request)
                             .flatMap(result -> handleResult(
                                     recordName,
@@ -123,20 +142,18 @@ public class AttachmentCompressionService {
         var compressedFile = result.compressedFile();
         return Mono.defer(() -> {
                     if (!result.improved()) {
-                        return handleSkipped(
-                                recordName, attachmentName, providerId, sourceFile, originalSize, result, startedAt);
+                        return handleSkipped(recordName, attachmentName, providerId, originalSize, result, startedAt);
                     }
                     return handleCompressed(
                             recordName, attachmentName, providerId, sourceFile, originalSize, result, startedAt);
                 })
-                .doFinally(signal -> localStore.deleteQuietly(compressedFile));
+                .doFinally(signal -> contentStore.deleteQuietly(compressedFile));
     }
 
     private Mono<Void> handleSkipped(
             String recordName,
             String attachmentName,
             String providerId,
-            Path sourceFile,
             long originalSize,
             CompressionResult result,
             Instant startedAt) {
@@ -179,19 +196,31 @@ public class AttachmentCompressionService {
         var finishedAt = Instant.now();
         var compressedSize = result.compressedSize();
         return verifyUnchanged(sourceFile, originalSize)
-                .then(Mono.fromCallable(() -> localStore.createBackup(sourceFile))
-                        .subscribeOn(Schedulers.boundedElastic()))
+                .then(contentStore.createBackup(sourceFile))
                 .flatMap(backup -> {
-                    var update = Mono.fromRunnable(() -> localStore.install(sourceFile, result.compressedFile()))
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .then(Mono.fromRunnable(() -> localStore.deleteThumbnails(sourceFile))
-                                    .subscribeOn(Schedulers.boundedElastic()))
+                    var commit = contentStore
+                            .replaceFile(sourceFile, result.compressedFile())
                             .then(updateAttachmentCompressed(
-                                    attachmentName, providerId, sourceFile, originalSize, compressedSize, finishedAt));
-                    return update.onErrorResume(error -> Mono.fromRunnable(() -> restoreBackup(sourceFile, backup))
-                                    .subscribeOn(Schedulers.boundedElastic())
+                                    attachmentName,
+                                    providerId,
+                                    sourceFile,
+                                    originalSize,
+                                    compressedSize,
+                                    finishedAt,
+                                    result.resized()));
+                    return commit.onErrorResume(error -> contentStore
+                                    .restoreBackup(sourceFile, backup)
+                                    .onErrorResume(restoreError -> {
+                                        log.error(
+                                                "Failed to roll back attachment file after metadata update failure",
+                                                restoreError);
+                                        return Mono.empty();
+                                    })
                                     .then(Mono.error(error)))
-                            .doFinally(signal -> localStore.deleteQuietly(backup));
+                            .then(contentStore
+                                    .invalidateDerivedAssets(sourceFile)
+                                    .onErrorResume(ignored -> Mono.empty()))
+                            .doFinally(signal -> contentStore.deleteQuietly(backup));
                 })
                 .then(Mono.defer(() -> recordStore
                         .markCompressed(
@@ -203,6 +232,7 @@ public class AttachmentCompressionService {
                                 result.originalHeight(),
                                 result.compressedWidth(),
                                 result.compressedHeight(),
+                                result.resized(),
                                 result.usageCount(),
                                 result.usageMonth(),
                                 startedAt,
@@ -234,14 +264,11 @@ public class AttachmentCompressionService {
             Path expectedPath,
             long originalSize,
             long compressedSize,
-            Instant compressedAt) {
-        return client.fetch(Attachment.class, attachmentName)
-                .switchIfEmpty(Mono.error(new CompressionException(
-                        CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
-                        CompressionException.ErrorScope.ATTACHMENT,
-                        "附件不存在")))
-                .flatMap(latest -> {
-                    var latestPath = localStore.resolveBlocking(latest);
+            Instant compressedAt,
+            boolean resized) {
+        return updateHelper
+                .updateWithRetry(Attachment.class, attachmentName, latest -> {
+                    var latestPath = contentStore.resolveBlocking(latest);
                     if (!latestPath.equals(expectedPath)) {
                         return Mono.error(new CompressionException(
                                 CompressionErrorCodes.ATTACHMENT_CHANGED,
@@ -251,10 +278,15 @@ public class AttachmentCompressionService {
                     if (latest.getSpec() == null) {
                         latest.setSpec(new Attachment.AttachmentSpec());
                     }
-                    AttachmentMetadata.markCompressed(latest, providerId, originalSize, compressedSize, compressedAt);
+                    AttachmentMetadata.markCompressed(
+                            latest, providerId, originalSize, compressedSize, compressedAt, resized);
                     latest.getSpec().setSize(compressedSize);
-                    return client.update(latest);
+                    return Mono.just(latest);
                 })
+                .switchIfEmpty(Mono.error(new CompressionException(
+                        CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
+                        CompressionException.ErrorScope.ATTACHMENT,
+                        "附件不存在")))
                 .onErrorMap(
                         error -> !(error instanceof CompressionException),
                         error -> new CompressionException(
@@ -266,25 +298,37 @@ public class AttachmentCompressionService {
 
     private Mono<Void> annotateSkipped(
             String attachmentName, String providerId, long originalSize, long outputSize, Instant attemptedAt) {
-        return client.fetch(Attachment.class, attachmentName)
-                .flatMap(latest -> {
+        return updateHelper
+                .updateWithRetry(Attachment.class, attachmentName, latest -> {
                     AttachmentMetadata.markSkipped(latest, providerId, originalSize, outputSize, attemptedAt);
-                    return client.update(latest);
+                    return Mono.just(latest);
                 })
                 .then();
     }
 
     private Mono<Void> annotateFailed(String attachmentName, String providerId, CompressionException error) {
-        return client.fetch(Attachment.class, attachmentName)
-                .flatMap(latest -> {
+        return updateHelper
+                .updateWithRetry(Attachment.class, attachmentName, latest -> {
                     AttachmentMetadata.markFailed(latest, providerId, error.getCode(), error.getMessage());
-                    return client.update(latest);
+                    return Mono.just(latest);
                 })
                 .then();
     }
 
-    private Mono<Void> handleFailure(String recordName, String attachmentName, String providerId, Throwable throwable) {
+    private Mono<ProcessOutcome> handleFailure(
+            String recordName,
+            String attachmentName,
+            String providerId,
+            Throwable throwable,
+            boolean willRetryOnRateLimit) {
         var error = normalizeError(throwable);
+        if (willRetryOnRateLimit && CompressionErrorCodes.isRetryableRateLimit(error.getCode())) {
+            log.warn("Rate limited while compressing attachment {}; scheduling backoff retry", attachmentName);
+            return recordStore
+                    .requeueForRecovery(recordName)
+                    .onErrorResume(ignored -> Mono.empty())
+                    .thenReturn(ProcessOutcome.rateLimited(error.getCode(), error.getMessage()));
+        }
         log.warn("Compression failed for attachment {} with code {}", attachmentName, error.getCode());
         if (log.isDebugEnabled()) {
             log.debug("Compression failure details for attachment {}", attachmentName, error);
@@ -292,13 +336,16 @@ public class AttachmentCompressionService {
         var annotate = error.getScope() == CompressionException.ErrorScope.ATTACHMENT
                 ? annotateFailed(attachmentName, providerId, error).onErrorResume(ignored -> Mono.empty())
                 : Mono.empty();
+        var outcome = CompressionErrorCodes.isCircuitBreakerError(error.getCode())
+                ? ProcessOutcome.circuitBroken(error.getCode(), error.getMessage())
+                : ProcessOutcome.failed(error.getCode(), error.getMessage());
         return annotate.then(recordStore
                         .markFailed(recordName, error.getCode(), error.getMessage())
                         .onErrorResume(ignored -> {
                             log.warn("Failed to update failed record for attachment {}", attachmentName);
                             return Mono.empty();
                         }))
-                .then();
+                .thenReturn(outcome);
     }
 
     private static CompressionException normalizeError(Throwable throwable) {
@@ -324,24 +371,47 @@ public class AttachmentCompressionService {
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
-    private static void validateOriginalSize(long originalSize) {
+    private static void validateOriginalSize(CompressionProvider provider, long originalSize) {
         if (originalSize <= 0) {
             throw new CompressionException(
                     CompressionErrorCodes.INVALID_IMAGE, CompressionException.ErrorScope.ATTACHMENT, "图片文件为空");
         }
-        if (originalSize > TINYPNG_MAX_INPUT_BYTES) {
+        long maxBytes = provider.maxInputSizeBytes();
+        if (maxBytes > 0 && originalSize > maxBytes) {
+            long maxMb = Math.max(1L, maxBytes / (1024L * 1024L));
             throw new CompressionException(
-                    CompressionErrorCodes.INVALID_IMAGE,
+                    CompressionErrorCodes.FILE_TOO_LARGE,
                     CompressionException.ErrorScope.ATTACHMENT,
-                    "图片超过 TinyPNG 500MB 限制");
+                    "图片超过 " + provider.displayName() + " " + maxMb + "MB 单文件限制");
         }
     }
 
-    private void restoreBackup(Path target, Path backup) {
-        try {
-            localStore.restore(target, backup);
-        } catch (RuntimeException error) {
-            log.error("Failed to roll back attachment file after metadata update failure", error);
+    public record ProcessOutcome(
+            Status status,
+            @Nullable String errorCode,
+            @Nullable String errorMessage) {
+
+        public static ProcessOutcome completed() {
+            return new ProcessOutcome(Status.COMPLETED, null, null);
+        }
+
+        public static ProcessOutcome failed(String errorCode, String errorMessage) {
+            return new ProcessOutcome(Status.FAILED, errorCode, errorMessage);
+        }
+
+        public static ProcessOutcome rateLimited(String errorCode, String errorMessage) {
+            return new ProcessOutcome(Status.RATE_LIMITED, errorCode, errorMessage);
+        }
+
+        public static ProcessOutcome circuitBroken(String errorCode, String errorMessage) {
+            return new ProcessOutcome(Status.CIRCUIT_BROKEN, errorCode, errorMessage);
+        }
+
+        public enum Status {
+            COMPLETED,
+            FAILED,
+            RATE_LIMITED,
+            CIRCUIT_BROKEN
         }
     }
 }

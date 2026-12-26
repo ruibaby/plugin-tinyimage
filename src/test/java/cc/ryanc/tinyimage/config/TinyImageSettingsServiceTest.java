@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,52 +22,53 @@ class TinyImageSettingsServiceTest {
 
     private TinyImageSettingsService service;
 
+    private SecretValueReader secretReader;
+
     @BeforeEach
     void setUp() {
         settingFetcher = mock(ReactiveSettingFetcher.class);
         client = mock(ReactiveExtensionClient.class);
-        service = new TinyImageSettingsService(settingFetcher, client);
+        service = new TinyImageSettingsService(settingFetcher);
+        secretReader = new SecretValueReader(client);
     }
 
     @Test
-    void readsApiKeyFromSecretStringData() {
-        var settings = settings("my-secret");
-        var secret = new Secret();
-        secret.setStringData(Map.of("apiKey", "  key-123  "));
-        when(client.fetch(Secret.class, "my-secret")).thenReturn(Mono.just(secret));
+    void readsApiKeyFromSecretStringDataAndBinaryData() {
+        var stringSecret = new Secret();
+        stringSecret.setStringData(Map.of("apiKey", "  key-123  "));
+        when(client.fetch(Secret.class, "my-secret")).thenReturn(Mono.just(stringSecret));
 
-        assertThat(service.checkSecretConfiguration(settings).block()).isEqualTo(ConfigurationStatus.READY);
-        assertThat(service.requireApiKey(settings).block()).isEqualTo("key-123");
-    }
+        var lookup1 = secretReader.read("my-secret", "apiKey").block();
+        assertThat(lookup1).isNotNull();
+        assertThat(lookup1.status()).isEqualTo(ConfigurationStatus.READY);
+        assertThat(lookup1.value()).isEqualTo("key-123");
 
-    @Test
-    void readsApiKeyFromSecretBinaryData() {
-        var settings = settings("my-secret");
-        var secret = new Secret();
-        secret.setData(Map.of("apiKey", "key-456".getBytes(StandardCharsets.UTF_8)));
-        when(client.fetch(Secret.class, "my-secret")).thenReturn(Mono.just(secret));
+        var binarySecret = new Secret();
+        binarySecret.setData(Map.of("apiKey", "key-456".getBytes(StandardCharsets.UTF_8)));
+        when(client.fetch(Secret.class, "bin-secret")).thenReturn(Mono.just(binarySecret));
 
-        assertThat(service.requireApiKey(settings).block()).isEqualTo("key-456");
+        var lookup2 = secretReader.read("bin-secret", "apiKey").block();
+        assertThat(lookup2).isNotNull();
+        assertThat(lookup2.value()).isEqualTo("key-456");
     }
 
     @Test
     void failsClosedForMissingInvalidOrUnreadableSecrets() {
-        var missing = settings("missing");
         when(client.fetch(Secret.class, "missing")).thenReturn(Mono.empty());
-        assertThat(service.checkSecretConfiguration(missing).block()).isEqualTo(ConfigurationStatus.SECRET_MISSING);
+        assertThat(secretReader.read("missing", "apiKey").block().status())
+                .isEqualTo(ConfigurationStatus.SECRET_MISSING);
 
-        var invalid = settings("invalid");
-        var secret = new Secret();
-        secret.setStringData(Map.of("apiKey", " "));
-        when(client.fetch(Secret.class, "invalid")).thenReturn(Mono.just(secret));
-        assertThat(service.checkSecretConfiguration(invalid).block()).isEqualTo(ConfigurationStatus.SECRET_INVALID);
+        var invalid = new Secret();
+        invalid.setStringData(Map.of("apiKey", " "));
+        when(client.fetch(Secret.class, "invalid")).thenReturn(Mono.just(invalid));
+        assertThat(secretReader.read("invalid", "apiKey").block().status())
+                .isEqualTo(ConfigurationStatus.SECRET_INVALID);
 
-        var error = settings("error");
         when(client.fetch(Secret.class, "error")).thenReturn(Mono.error(new RuntimeException("boom")));
-        assertThat(service.checkSecretConfiguration(error).block()).isEqualTo(ConfigurationStatus.SECRET_READ_FAILED);
+        assertThat(secretReader.read("error", "apiKey").block().status())
+                .isEqualTo(ConfigurationStatus.SECRET_READ_FAILED);
 
-        assertThat(service.checkSecretConfiguration(settings(null)).block())
-                .isEqualTo(ConfigurationStatus.NOT_CONFIGURED);
+        assertThat(secretReader.read(null, "apiKey").block().status()).isEqualTo(ConfigurationStatus.NOT_CONFIGURED);
     }
 
     @Test
@@ -74,6 +76,12 @@ class TinyImageSettingsServiceTest {
         var raw = new TinyImageSettings();
         raw.setProvider("  ");
         raw.setMaxConcurrency(99);
+        raw.setMinFileSizeKb(-50);
+        raw.setEnabledMediaTypes(List.of(" IMAGE/PNG ", "image/png", "image/jpeg; charset=utf-8"));
+        raw.setResizeEnabled(true);
+        raw.setMaxWidth(1920);
+        raw.setMaxHeight(0);
+        raw.setPreserveMetadata(List.of("Copyright", "unknown", "creation"));
         when(settingFetcher.fetch("basic", TinyImageSettings.class)).thenReturn(Mono.just(raw));
 
         var normalized = service.getSettings().block();
@@ -81,17 +89,22 @@ class TinyImageSettingsServiceTest {
         assertThat(normalized).isNotNull();
         assertThat(normalized.getProvider()).isEqualTo("tinypng");
         assertThat(normalized.getMaxConcurrency()).isEqualTo(4);
+        assertThat(normalized.getMinFileSizeKb()).isEqualTo(0);
+        assertThat(normalized.getEnabledMediaTypes()).containsExactly("image/png", "image/jpeg");
+        assertThat(normalized.getMaxWidth()).isEqualTo(1920);
+        assertThat(normalized.getMaxHeight()).isNull();
+        assertThat(normalized.getPreserveMetadata()).containsExactly("copyright", "creation");
+
+        var options = normalized.toCompressionOptions();
+        assertThat(options.resizeEnabled()).isTrue();
+        assertThat(options.maxWidth()).isEqualTo(1920);
+        assertThat(options.maxHeight()).isNull();
+        assertThat(options.preserveMetadata()).containsExactlyInAnyOrder("copyright", "creation");
 
         when(settingFetcher.fetch("basic", TinyImageSettings.class))
                 .thenReturn(Mono.error(new RuntimeException("bad")));
         var fallback = service.getSettings().block();
         assertThat(fallback).isNotNull();
         assertThat(fallback.isAutoCompress()).isFalse();
-    }
-
-    private static TinyImageSettings settings(String secretName) {
-        var settings = new TinyImageSettings();
-        settings.setApiKeySecretName(secretName);
-        return settings;
     }
 }

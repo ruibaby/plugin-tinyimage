@@ -22,6 +22,8 @@ public final class AttachmentMetadata {
 
     public static final String COMPRESSED_AT = PREFIX + "compressed-at";
 
+    public static final String RESIZED = PREFIX + "resized";
+
     public static final String ERROR_CODE = PREFIX + "error-code";
 
     public static final String ERROR_MESSAGE = PREFIX + "error-message";
@@ -42,15 +44,15 @@ public final class AttachmentMetadata {
     }
 
     public static boolean isCompressed(Attachment attachment) {
-        return STATUS_COMPRESSED.equals(status(attachment));
+        return STATUS_COMPRESSED.equals(normalizeStatus(status(attachment)));
     }
 
     public static boolean isSkipped(Attachment attachment) {
-        return STATUS_SKIPPED.equals(status(attachment));
+        return STATUS_SKIPPED.equals(normalizeStatus(status(attachment)));
     }
 
     public static boolean isFailed(Attachment attachment) {
-        return STATUS_FAILED.equals(status(attachment));
+        return STATUS_FAILED.equals(normalizeStatus(status(attachment)));
     }
 
     public static boolean isProcessed(Attachment attachment) {
@@ -69,12 +71,27 @@ public final class AttachmentMetadata {
 
     public static void markCompressed(
             Attachment attachment, String provider, long originalSize, long compressedSize, Instant compressedAt) {
+        markCompressed(attachment, provider, originalSize, compressedSize, compressedAt, false);
+    }
+
+    public static void markCompressed(
+            Attachment attachment,
+            String provider,
+            long originalSize,
+            long compressedSize,
+            Instant compressedAt,
+            boolean resized) {
         var annotations = mutableAnnotations(attachment);
         annotations.put(STATUS, STATUS_COMPRESSED);
         annotations.put(PROVIDER, provider);
         annotations.put(ORIGINAL_SIZE, Long.toString(originalSize));
         annotations.put(SAVED_BYTES, Long.toString(Math.max(0, originalSize - compressedSize)));
         annotations.put(COMPRESSED_AT, compressedAt.toString());
+        if (resized) {
+            annotations.put(RESIZED, "true");
+        } else {
+            annotations.remove(RESIZED);
+        }
         annotations.remove(ERROR_CODE);
         annotations.remove(ERROR_MESSAGE);
         attachment.getMetadata().setAnnotations(annotations);
@@ -88,6 +105,7 @@ public final class AttachmentMetadata {
         annotations.put(ORIGINAL_SIZE, Long.toString(originalSize));
         annotations.put(SAVED_BYTES, "0");
         annotations.put(COMPRESSED_AT, attemptedAt.toString());
+        annotations.remove(RESIZED);
         annotations.remove(ERROR_CODE);
         annotations.remove(ERROR_MESSAGE);
         attachment.getMetadata().setAnnotations(annotations);
@@ -102,6 +120,7 @@ public final class AttachmentMetadata {
         annotations.remove(ORIGINAL_SIZE);
         annotations.remove(SAVED_BYTES);
         annotations.remove(COMPRESSED_AT);
+        annotations.remove(RESIZED);
         attachment.getMetadata().setAnnotations(annotations);
     }
 

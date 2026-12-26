@@ -6,31 +6,36 @@ import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
 import cc.ryanc.tinyimage.config.TinyImageSettings;
-import cc.ryanc.tinyimage.config.TinyImageSettingsService;
+import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.core.CompressionRecordStore;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
 import cc.ryanc.tinyimage.extension.CompressionStatus;
 import cc.ryanc.tinyimage.provider.CompressionProvider;
 import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
+import cc.ryanc.tinyimage.provider.ProviderCapabilities;
+import cc.ryanc.tinyimage.provider.ProviderHealth;
+import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
 
 class TinyImageStatsServiceTest {
 
-    private TinyImageSettingsService settingsService;
+    private CompressionJobService jobService;
 
     private CompressionProviderRegistry providerRegistry;
 
     private CompressionRecordStore recordStore;
+
+    private ProviderQuotaTracker quotaTracker;
 
     private TinyImageStatsService service;
 
@@ -38,36 +43,55 @@ class TinyImageStatsServiceTest {
 
     @BeforeEach
     void setUp() {
-        settingsService = mock(TinyImageSettingsService.class);
+        jobService = mock(CompressionJobService.class);
         providerRegistry = mock(CompressionProviderRegistry.class);
         recordStore = mock(CompressionRecordStore.class);
-        service = new TinyImageStatsService(settingsService, providerRegistry, recordStore);
+        quotaTracker = new ProviderQuotaTracker();
+        service = new TinyImageStatsService(jobService, providerRegistry, recordStore, quotaTracker);
         settings = new TinyImageSettings();
         settings.setProvider("tinypng");
-        settings.setApiKeySecretName("secret");
         settings.setAutoCompress(true);
         settings.setMaxConcurrency(2);
-        when(settingsService.getSettings()).thenReturn(Mono.just(settings));
     }
 
     @Test
-    void aggregatesCountsSavingsAverageUsageAndRecentRecords() {
+    void aggregatesCountsSavingsFormatBreakdownCoverageAndLatestUsage() {
         var provider = mock(CompressionProvider.class);
+        var capabilities = new ProviderCapabilities(
+                Set.of("image/png", "image/jpeg", "image/webp"), 500L * 1024 * 1024, true, true, true, true);
         when(provider.id()).thenReturn("tinypng");
         when(provider.displayName()).thenReturn("TinyPNG");
-        when(provider.supportedMediaTypes()).thenReturn(Set.of("image/png", "image/jpeg", "image/webp"));
-        when(providerRegistry.find("tinypng")).thenReturn(Optional.of(provider));
-        when(settingsService.checkSecretConfiguration(settings)).thenReturn(Mono.just(ConfigurationStatus.READY));
+        when(provider.settingGroup()).thenReturn("tinypng");
+        when(provider.capabilities()).thenReturn(capabilities);
+        when(provider.supportedMediaTypes()).thenReturn(capabilities.supportedMediaTypes());
+        when(provider.monthlyQuotaLimit()).thenReturn(Mono.just(500));
+        when(providerRegistry.all()).thenReturn(List.of(provider));
+        when(jobService.resolveConfiguration())
+                .thenReturn(
+                        Mono.just(new CompressionJobService.Resolution(settings, provider, ProviderHealth.ready())));
+        when(jobService.computeLibraryCoverage(settings, provider))
+                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(10, 4)));
 
         var month = YearMonth.now(ZoneOffset.UTC).toString();
         var now = Instant.now();
+        // Record "a" is newer with usageCount=3 (simulating a switched API key); should win over older record "b"
+        // (usageCount=80)
         var records = List.of(
-                record("a", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 12, month, now),
-                record("b", CompressionStatus.COMPRESSED, 2000L, 1200L, 800L, 8, month, now.minusSeconds(10)),
-                record("c", CompressionStatus.SKIPPED, 100L, 100L, 0L, null, null, now.minusSeconds(20)),
-                record("d", CompressionStatus.FAILED, null, null, null, null, null, now.minusSeconds(30)),
-                record("e", CompressionStatus.RUNNING, null, null, null, null, null, null),
-                record("f", CompressionStatus.QUEUED, null, null, null, null, null, null));
+                record("a", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 3, month, now),
+                record(
+                        "b",
+                        "image/jpeg",
+                        CompressionStatus.COMPRESSED,
+                        2000L,
+                        1200L,
+                        800L,
+                        80,
+                        month,
+                        now.minusSeconds(10)),
+                record("c", "image/png", CompressionStatus.SKIPPED, 100L, 100L, 0L, null, null, now.minusSeconds(20)),
+                record("d", "image/png", CompressionStatus.FAILED, null, null, null, null, null, now.minusSeconds(30)),
+                record("e", "image/webp", CompressionStatus.RUNNING, null, null, null, null, null, null),
+                record("f", "image/webp", CompressionStatus.QUEUED, null, null, null, null, null, null));
         when(recordStore.listAll()).thenReturn(Flux.fromIterable(records));
 
         var stats = service.getStats(3).block();
@@ -75,6 +99,7 @@ class TinyImageStatsServiceTest {
         assertThat(stats).isNotNull();
         assertThat(stats.providerId()).isEqualTo("tinypng");
         assertThat(stats.providerName()).isEqualTo("TinyPNG");
+        assertThat(stats.settingGroup()).isEqualTo("tinypng");
         assertThat(stats.configured()).isTrue();
         assertThat(stats.supportedMediaTypes()).containsExactly("image/jpeg", "image/png", "image/webp");
         assertThat(stats.totalOperations()).isEqualTo(6);
@@ -82,18 +107,48 @@ class TinyImageStatsServiceTest {
         assertThat(stats.skippedCount()).isEqualTo(1);
         assertThat(stats.failedCount()).isEqualTo(1);
         assertThat(stats.processingCount()).isEqualTo(2);
+        assertThat(stats.queuedCount()).isEqualTo(1);
+        assertThat(stats.runningCount()).isEqualTo(1);
+        assertThat(stats.eligibleLibraryCount()).isEqualTo(10);
+        assertThat(stats.unprocessedLibraryCount()).isEqualTo(4);
         assertThat(stats.savedBytes()).isEqualTo(1400);
         assertThat(stats.averageSavedPercent()).isEqualTo(46.67);
-        assertThat(stats.monthUsageCount()).isEqualTo(12);
-        assertThat(stats.usageMonth()).isEqualTo(month);
+        assertThat(stats.monthUsageCount()).isEqualTo(3);
+        assertThat(stats.monthlyQuotaLimit()).isEqualTo(500);
+        assertThat(stats.formatBreakdown()).hasSize(2);
+        assertThat(stats.formatBreakdown().get(0).mediaType()).isEqualTo("image/jpeg");
         assertThat(stats.records()).hasSize(3);
         assertThat(stats.records().get(0).attachmentName()).isEqualTo("a");
-        assertThat(stats.records().get(0).savedPercent()).isEqualTo(60.0);
+
+        // Live quota tracker updates immediately (e.g. from testConnection)
+        quotaTracker.record("tinypng", 15, month);
+        var refreshed = service.getStats(0).block();
+        assertThat(refreshed.monthUsageCount()).isEqualTo(15);
+        assertThat(refreshed.records()).isEmpty();
+    }
+
+    @Test
+    void listsPaginatedRecordsThroughIndexedStore() {
+        var rec = record("a", "image/png", CompressionStatus.FAILED, 500L, null, null, null, null, Instant.now());
+        when(recordStore.listPage("failed", "tinypng", "a", 1, 20))
+                .thenReturn(Mono.just(new ListResult<>(1, 20, 1, List.of(rec))));
+
+        var page = service.listRecords("failed", "tinypng", "a", 1, 20).block();
+
+        assertThat(page).isNotNull();
+        assertThat(page.getTotal()).isEqualTo(1);
+        assertThat(page.getItems()).hasSize(1);
+        assertThat(page.getItems().get(0).status()).isEqualTo("failed");
     }
 
     @Test
     void reportsProviderUnavailableWhenProviderIsNotRegistered() {
-        when(providerRegistry.find("tinypng")).thenReturn(Optional.empty());
+        when(providerRegistry.all()).thenReturn(List.of());
+        when(jobService.resolveConfiguration())
+                .thenReturn(Mono.just(new CompressionJobService.Resolution(
+                        settings, null, ProviderHealth.of(ConfigurationStatus.PROVIDER_UNAVAILABLE))));
+        when(jobService.computeLibraryCoverage(settings, null))
+                .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(0, 0)));
         when(recordStore.listAll()).thenReturn(Flux.empty());
 
         var stats = service.getStats(null).block();
@@ -106,6 +161,7 @@ class TinyImageStatsServiceTest {
 
     private static CompressionRecord record(
             String name,
+            String mediaType,
             CompressionStatus status,
             Long originalSize,
             Long compressedSize,
@@ -120,6 +176,7 @@ class TinyImageStatsServiceTest {
         var spec = new CompressionRecord.CompressionRecordSpec();
         spec.setAttachmentName(name);
         spec.setDisplayName(name + ".png");
+        spec.setMediaType(mediaType);
         spec.setProvider("tinypng");
         spec.setStatus(status);
         spec.setOriginalSize(originalSize);

@@ -5,7 +5,7 @@ metadata:
 spec:
   forms:
     - group: basic
-      label: 压缩设置
+      label: 通用设置
       formSchema:
         - $formkit: select
           name: provider
@@ -14,20 +14,12 @@ spec:
           options:
             - label: TinyPNG
               value: tinypng
-          help: 用于执行图片压缩的第三方平台
-        - $formkit: secret
-          name: apiKeySecretName
-          label: API Key
-          descriptionPreset: TinyPNG API Key
-          requiredKeys:
-            - key: apiKey
-              help: TinyPNG API Key
-          help: 选择或创建包含 apiKey 的密钥
+          help: 选择用于执行图片压缩的平台，具体凭据在对应平台选项卡中配置
         - $formkit: switch
           name: autoCompress
           label: 上传后自动压缩
           value: true
-          help: 上传完成后在后台异步压缩，不阻塞上传
+          help: 上传完成后在后台异步压缩，不阻塞上传流程
         - $formkit: number
           name: maxConcurrency
           label: 并发压缩数
@@ -35,4 +27,78 @@ spec:
           min: 1
           max: 4
           step: 1
-          help: 同时处理的图片数量，建议保持 1-2 以降低触发限流的概率
+          help: 同时处理的图片数量，建议保持 1-2 以降低触发平台限流的概率
+        - $formkit: checkbox
+          name: enabledMediaTypes
+          label: 压缩格式
+          value:
+            - image/png
+            - image/jpeg
+            - image/webp
+          options:
+            - label: PNG
+              value: image/png
+            - label: JPEG
+              value: image/jpeg
+            - label: WebP
+              value: image/webp
+          help: 仅压缩勾选且当前平台支持的图片格式
+        - $formkit: number
+          name: minFileSizeKb
+          label: 最小文件体积（KB）
+          value: 0
+          min: 0
+          step: 10
+          help: 小于该体积的图片将跳过压缩，0 表示不限制
+        - $formkit: switch
+          id: resizeEnabled
+          name: resizeEnabled
+          label: 限制最大宽高
+          value: false
+          help: 启用后，超过最大宽高的图片将在压缩时等比缩放（仅支持缩放的平台生效；TinyPNG 缩放会额外消耗 1 次额度）
+        - $formkit: number
+          name: maxWidth
+          label: 最大宽度（px）
+          if: "$get(resizeEnabled).value"
+          value: 2048
+          min: 0
+          step: 1
+          help: 0 或留空表示不限制宽度
+        - $formkit: number
+          name: maxHeight
+          label: 最大高度（px）
+          if: "$get(resizeEnabled).value"
+          value: 2048
+          min: 0
+          step: 1
+          help: 0 或留空表示不限制高度
+        - $formkit: checkbox
+          name: preserveMetadata
+          label: 保留图片元数据
+          value: []
+          options:
+            - label: 版权信息（Copyright）
+              value: copyright
+            - label: 创建时间（Creation Date）
+              value: creation
+            - label: 拍摄位置（GPS Location，仅 JPEG/WebP）
+              value: location
+          help: 默认移除冗余元数据以获得更高压缩率；仅支持该特性的平台生效
+    - group: tinypng
+      label: TinyPNG
+      formSchema:
+        - $formkit: secret
+          name: apiKeySecretName
+          label: API Key
+          descriptionPreset: TinyPNG API Key
+          requiredKeys:
+            - key: apiKey
+              help: TinyPNG API Key
+          help: 选择或创建包含 apiKey 字段的密钥
+        - $formkit: number
+          name: monthlyQuotaLimit
+          label: 月度额度上限
+          value: 500
+          min: 0
+          step: 50
+          help: 免费账户默认每月 500 次，用于仪表盘用量进度展示；付费账户可按需调整或填 0 表示不设上限

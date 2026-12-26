@@ -1,0 +1,305 @@
+import type { CompressionRecordListResult, TinyImageStats } from '@/api/tinyimage'
+import * as api from '@/api/tinyimage'
+import TinyImageOverview from '@/views/TinyImageOverview.vue'
+import { Dialog, Toast } from '@halo-dev/components'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+vi.mock('@halo-dev/ui-shared', () => ({
+  utils: {
+    permission: {
+      has: vi.fn<() => boolean>(() => true),
+    },
+  },
+}))
+
+vi.mock('@halo-dev/components', async () => {
+  const { defineComponent, h } = await import('vue')
+  const passThrough = (name: string) =>
+    defineComponent({
+      name,
+      props: ['title', 'description', 'message', 'text', 'disabled', 'loading', 'color', 'variant'],
+      emits: ['click', 'update:page', 'update:size'],
+      setup(props, { slots, attrs, emit }) {
+        return () =>
+          h(
+            name === 'VButton' ? 'button' : 'div',
+            {
+              ...attrs,
+              disabled: name === 'VButton' ? Boolean(props.disabled) : undefined,
+              onClick: name === 'VButton' ? () => emit('click') : undefined,
+            },
+            [
+              slots.header?.(),
+              slots.title?.(),
+              slots.actions?.(),
+              slots.toolbar?.(),
+              props.title ? h('span', props.title) : null,
+              props.description ? h('span', props.description) : null,
+              props.message ? h('span', props.message) : null,
+              props.text ? h('span', props.text) : null,
+              slots.default?.(),
+              slots.footer?.(),
+            ],
+          )
+      },
+    })
+
+  return {
+    Dialog: { warning: vi.fn<(opts?: unknown) => void>() },
+    Toast: {
+      success: vi.fn<(msg?: string) => void>(),
+      info: vi.fn<(msg?: string) => void>(),
+      warning: vi.fn<(msg?: string) => void>(),
+      error: vi.fn<(msg?: string) => void>(),
+    },
+    IconArrowRight: passThrough('IconArrowRight'),
+    IconClose: passThrough('IconClose'),
+    IconImageAddLine: passThrough('IconImageAddLine'),
+    IconRefreshLine: passThrough('IconRefreshLine'),
+    IconSearch: passThrough('IconSearch'),
+    IconSettings: passThrough('IconSettings'),
+    VAlert: passThrough('VAlert'),
+    VButton: passThrough('VButton'),
+    VCard: passThrough('VCard'),
+    VEmpty: passThrough('VEmpty'),
+    VLoading: passThrough('VLoading'),
+    VPageHeader: passThrough('VPageHeader'),
+    VPageShell: passThrough('VPageShell'),
+    VPagination: passThrough('VPagination'),
+    VStatusDot: passThrough('VStatusDot'),
+  }
+})
+
+function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
+  return {
+    providerId: 'tinypng',
+    providerName: 'TinyPNG',
+    settingGroup: 'tinypng',
+    configured: true,
+    configurationCode: 'ready',
+    configurationMessage: '',
+    capabilities: {
+      supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
+      maxInputSizeBytes: 500 * 1024 * 1024,
+      supportsResize: true,
+      supportsPreserveMetadata: true,
+      supportsConnectionTest: true,
+      tracksMonthlyQuota: true,
+    },
+    availableProviders: [],
+    autoCompress: true,
+    maxConcurrency: 2,
+    minFileSizeKb: 50,
+    enabledMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
+    resizeEnabled: true,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    preserveMetadata: ['copyright'],
+    supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
+    totalOperations: 10,
+    compressedCount: 7,
+    skippedCount: 1,
+    failedCount: 2,
+    processingCount: 0,
+    queuedCount: 0,
+    runningCount: 0,
+    eligibleLibraryCount: 20,
+    unprocessedLibraryCount: 12,
+    savedBytes: 4 * 1024 * 1024,
+    compressedOriginalBytes: 8 * 1024 * 1024,
+    averageSavedPercent: 50,
+    formatBreakdown: [],
+    monthUsageCount: 18,
+    monthlyQuotaLimit: 500,
+    usageMonth: '2026-12',
+    queueHaltedCode: null,
+    queueHaltedMessage: null,
+    generatedAt: '2026-12-26T00:00:00Z',
+    records: [],
+    ...overrides,
+  }
+}
+
+function makeRecordsPage(): CompressionRecordListResult {
+  return {
+    page: 1,
+    size: 20,
+    total: 2,
+    totalPages: 1,
+    first: true,
+    last: true,
+    hasNext: false,
+    hasPrevious: false,
+    items: [
+      {
+        recordName: 'r1',
+        attachmentName: 'att-1',
+        displayName: 'hero.png',
+        mediaType: 'image/png',
+        provider: 'tinypng',
+        status: 'compressed',
+        originalSize: 2048 * 1024,
+        compressedSize: 512 * 1024,
+        savedBytes: 1536 * 1024,
+        savedPercent: 75,
+        originalWidth: 3840,
+        originalHeight: 2160,
+        compressedWidth: 2048,
+        compressedHeight: 1152,
+        resized: true,
+        finishedAt: '2026-12-26T08:00:00Z',
+        durationMs: 1200,
+      },
+      {
+        recordName: 'r2',
+        attachmentName: 'att-2',
+        displayName: 'broken.jpg',
+        mediaType: 'image/jpeg',
+        provider: 'tinypng',
+        status: 'failed',
+        originalSize: 1024 * 1024,
+        compressedSize: 0,
+        savedBytes: 0,
+        savedPercent: 0,
+        resized: false,
+        errorCode: 'rate_limited',
+        errorMessage: 'TinyPNG 请求过于频繁，请稍后重试',
+        finishedAt: '2026-12-26T08:01:00Z',
+      },
+    ],
+  }
+}
+
+describe('TinyImageOverview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function mountOverview(stats = makeStats()) {
+    vi.spyOn(api, 'fetchTinyImageStats').mockResolvedValue(stats)
+    vi.spyOn(api, 'fetchTinyImageRecords').mockResolvedValue(makeRecordsPage())
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/tinyimage', name: 'TinyImageOverview', component: { template: '<div />' } },
+        { path: '/attachments', name: 'Attachments', component: { template: '<div />' } },
+        { path: '/plugins/:name', name: 'PluginDetail', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/tinyimage')
+    await router.isReady()
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    const wrapper = mount(TinyImageOverview, {
+      global: {
+        plugins: [router, [VueQueryPlugin, { queryClient }]],
+      },
+    })
+    await flushPromises()
+    return { wrapper, router }
+  }
+
+  it('renders coverage, quota, policies, and records with inline retry', async () => {
+    const compressSpy = vi.spyOn(api, 'compressAttachments').mockResolvedValue({
+      scanAll: false,
+      total: 1,
+      queued: 1,
+      skipped: 0,
+      unsupported: 0,
+      notFound: 0,
+    })
+    const { wrapper } = await mountOverview()
+
+    expect(wrapper.text()).toContain('附件库优化进度')
+    expect(wrapper.text()).toContain('TinyPNG 月度额度')
+    expect(wrapper.text()).toContain('已配置')
+    expect(wrapper.text()).toContain('缩放 ≤2048×2048')
+    expect(wrapper.text()).toContain('hero.png')
+    expect(wrapper.text()).toContain('已缩放')
+    expect(wrapper.text()).toContain('broken.jpg')
+
+    const retryButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '重试')
+    expect(retryButton).toBeDefined()
+    await retryButton!.trigger('click')
+    await flushPromises()
+
+    expect(compressSpy).toHaveBeenCalledWith({ attachmentNames: ['att-2'] })
+    expect(Toast.success).toHaveBeenCalled()
+  })
+
+  it('asks for confirmation before scanning all unprocessed attachments', async () => {
+    const { wrapper } = await mountOverview()
+
+    const compressAllBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('压缩未处理 (12)'))
+    expect(compressAllBtn).toBeDefined()
+    await compressAllBtn!.trigger('click')
+
+    expect(Dialog.warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '确认压缩全部未处理图片？',
+        confirmText: '确认加入队列',
+      }),
+    )
+  })
+
+  it('tests connection and updates badge to verified', async () => {
+    vi.spyOn(api, 'testTinyImageProvider').mockResolvedValue({
+      providerId: 'tinypng',
+      providerName: 'TinyPNG',
+      ok: true,
+      code: 'ok',
+      message: 'TinyPNG API Key 验证通过',
+      usageCount: 22,
+      usageMonth: '2026-12',
+      monthlyQuotaLimit: 500,
+    })
+    const { wrapper } = await mountOverview()
+
+    const testBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '测试连接')
+    expect(testBtn).toBeDefined()
+    await testBtn!.trigger('click')
+    await flushPromises()
+
+    expect(Toast.success).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('已验证')
+  })
+
+  it('shows halt alert and cancel queue action when processing', async () => {
+    const cancelSpy = vi.spyOn(api, 'cancelTinyImageJobs').mockResolvedValue({
+      cancelled: 5,
+      running: 1,
+    })
+    const { wrapper } = await mountOverview(
+      makeStats({
+        processingCount: 6,
+        runningCount: 1,
+        queuedCount: 5,
+        queueHaltedCode: 'quota_exhausted',
+        queueHaltedMessage: 'TinyPNG 本月压缩额度已用完',
+      }),
+    )
+
+    expect(wrapper.text()).toContain('压缩队列已自动熔断')
+    expect(wrapper.text()).toContain('TinyPNG 本月压缩额度已用完')
+
+    const cancelBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '取消排队')
+    expect(cancelBtn).toBeDefined()
+    await cancelBtn!.trigger('click')
+    await flushPromises()
+
+    expect(cancelSpy).toHaveBeenCalled()
+    expect(Toast.info).toHaveBeenCalled()
+  })
+})

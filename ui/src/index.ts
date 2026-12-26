@@ -5,7 +5,6 @@ import { markRaw } from 'vue'
 import type { Ref } from 'vue'
 import AttachmentBatchCompressOperation from './components/AttachmentBatchCompressOperation.vue'
 import AttachmentCompressOperation from './components/AttachmentCompressOperation.vue'
-import DashboardWidget from './components/DashboardWidget.vue'
 import './styles/tinyimage.css'
 import { isCompressibleAttachment, isRetryableAttachment } from './utils/tinyimage'
 
@@ -63,23 +62,6 @@ export default definePlugin({
           },
           hidden: attachmentNames.length === 0,
           permissions: ['plugin:tinyimage:manage'],
-        },
-      ]
-    },
-    'console:dashboard:widgets:create': () => {
-      return [
-        {
-          id: 'tinyimage:overview',
-          component: markRaw(DashboardWidget),
-          group: '图片压缩',
-          defaultConfig: {},
-          defaultSize: {
-            w: 4,
-            h: 5,
-            minW: 3,
-            minH: 5,
-          },
-          permissions: ['plugin:tinyimage:view'],
         },
       ]
     },

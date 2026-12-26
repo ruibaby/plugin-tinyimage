@@ -1,17 +1,17 @@
 package cc.ryanc.tinyimage.core;
 
+import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
+import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.attachment.Attachment;
-import run.halo.app.core.extension.attachment.Constant;
 import run.halo.app.extension.Extension;
 import run.halo.app.extension.GroupVersionKind;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -19,20 +19,49 @@ import run.halo.app.extension.Watcher;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class AttachmentAutoCompressionTrigger implements Watcher {
 
     private static final GroupVersionKind ATTACHMENT_GVK = GroupVersionKind.fromExtension(Attachment.class);
 
+    private static final Duration DEFAULT_SETTLE_DELAY = Duration.ofMillis(500);
+
     private final ReactiveExtensionClient client;
 
     private final CompressionJobService jobService;
+
+    private final AttachmentContentStore contentStore;
+
+    private final CompressionRecordStore recordStore;
+
+    private final Duration settleDelay;
 
     private final Set<Disposable.Swap> activeDisposables = ConcurrentHashMap.newKeySet();
 
     private volatile boolean disposed;
 
     private Runnable disposeHook;
+
+    @Autowired
+    public AttachmentAutoCompressionTrigger(
+            ReactiveExtensionClient client,
+            CompressionJobService jobService,
+            AttachmentContentStore contentStore,
+            CompressionRecordStore recordStore) {
+        this(client, jobService, contentStore, recordStore, DEFAULT_SETTLE_DELAY);
+    }
+
+    AttachmentAutoCompressionTrigger(
+            ReactiveExtensionClient client,
+            CompressionJobService jobService,
+            AttachmentContentStore contentStore,
+            CompressionRecordStore recordStore,
+            Duration settleDelay) {
+        this.client = client;
+        this.jobService = jobService;
+        this.contentStore = contentStore;
+        this.recordStore = recordStore;
+        this.settleDelay = settleDelay;
+    }
 
     public void start() {
         disposed = false;
@@ -56,23 +85,35 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         if (!isAutoCompressibleCandidate(attachment)) {
             return;
         }
-        var swap = Disposables.swap();
-        activeDisposables.add(swap);
-        swap.update(jobService
-                .enqueueAuto(attachment)
-                .doFinally(signal -> activeDisposables.remove(swap))
-                .subscribe(
-                        summary -> {},
-                        error -> log.warn(
-                                "Failed to enqueue automatic compression for attachment {}: {}",
-                                attachmentName(attachment),
-                                error.getMessage())));
-        if (swap.isDisposed()) {
-            activeDisposables.remove(swap);
+        var name = attachmentName(attachment);
+        var pipeline = (settleDelay.isZero() || settleDelay.isNegative()
+                        ? Mono.just(attachment)
+                        : Mono.delay(settleDelay).then(client.fetch(Attachment.class, name)))
+                .flatMap(jobService::enqueueAuto);
+        trackSubscription(
+                pipeline,
+                error -> log.warn(
+                        "Failed to enqueue automatic compression for attachment {}: {}", name, error.getMessage()));
+    }
+
+    @Override
+    public void onDelete(Extension extension) {
+        if (disposed || !(extension instanceof Attachment attachment)) {
+            return;
         }
-        if (disposed) {
-            swap.dispose();
+        if (extension.groupVersionKind() == null || !ATTACHMENT_GVK.equals(extension.groupVersionKind())) {
+            return;
         }
+        var name = attachmentName(attachment);
+        if (!StringUtils.hasText(name)) {
+            return;
+        }
+        trackSubscription(
+                recordStore.deleteByAttachmentName(name),
+                error -> log.warn(
+                        "Failed to clean up compression records for deleted attachment {}: {}",
+                        name,
+                        error.getMessage()));
     }
 
     @Override
@@ -101,24 +142,26 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
     }
 
     private boolean isAutoCompressibleCandidate(Attachment attachment) {
-        if (attachment.getSpec() == null) {
+        if (attachment.getSpec() == null
+                || !StringUtils.hasText(attachment.getSpec().getMediaType())) {
             return false;
         }
-        var annotations = attachment.getMetadata() == null
-                ? null
-                : attachment.getMetadata().getAnnotations();
-        if (annotations == null || !StringUtils.hasText(annotations.get(Constant.LOCAL_REL_PATH_ANNO_KEY))) {
+        if (!contentStore.supports(attachment)) {
             return false;
         }
-        if (StringUtils.hasText(AttachmentMetadata.status(attachment))) {
-            return false;
+        return !StringUtils.hasText(AttachmentMetadata.status(attachment));
+    }
+
+    private void trackSubscription(Mono<?> mono, java.util.function.Consumer<Throwable> onError) {
+        var swap = Disposables.swap();
+        activeDisposables.add(swap);
+        swap.update(mono.doFinally(signal -> activeDisposables.remove(swap)).subscribe(ignored -> {}, onError));
+        if (swap.isDisposed()) {
+            activeDisposables.remove(swap);
         }
-        var mediaType = attachment.getSpec().getMediaType();
-        if (!StringUtils.hasText(mediaType)) {
-            return false;
+        if (disposed) {
+            swap.dispose();
         }
-        var normalized = mediaType.toLowerCase(Locale.ROOT);
-        return normalized.equals("image/png") || normalized.equals("image/jpeg") || normalized.equals("image/webp");
     }
 
     private static String attachmentName(Attachment attachment) {

@@ -7,104 +7,108 @@
     min-width: 0;
   }
 
-  .ti-notice {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.625rem 0.75rem;
-    border: 1px solid color-mix(in oklab, var(--ui-color-warning) 32%, var(--ui-color-border));
-    border-radius: var(--ui-radius-md);
-    background: color-mix(in oklab, var(--ui-color-warning) 10%, transparent);
-    color: var(--ui-color-foreground);
-    font-size: var(--ui-control-font-size-sm);
-    line-height: 1.5;
-  }
-
-  .ti-notice__icon {
-    flex: none;
-    width: var(--ui-control-icon-size-sm);
-    height: var(--ui-control-icon-size-sm);
-    color: var(--ui-color-warning-strong);
-  }
-
-  .ti-notice__text {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
   .ti-state-card {
     min-height: 14rem;
   }
 
-  .ti-stats {
+  .ti-hero {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     gap: 0.75rem;
   }
 
-  .ti-stat-card {
+  .ti-hero-card {
     min-width: 0;
   }
 
-  .ti-stat {
+  .ti-hero-card--provider > div {
     display: flex;
-    align-items: flex-start;
+    flex-direction: column;
     gap: 0.75rem;
-    min-width: 0;
   }
 
-  .ti-stat__icon {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 2.25rem;
-    height: 2.25rem;
-    border-radius: var(--ui-radius-md);
+  .ti-hero-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .ti-hero-card__title {
+    color: var(--ui-color-foreground);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .ti-hero-card__summary {
+    color: var(--ui-color-foreground-muted);
+    font-size: var(--ui-tag-font-size-md);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .ti-hero-card__summary strong {
+    color: var(--ui-color-foreground);
+    font-weight: 600;
+  }
+
+  .ti-progress {
+    height: 0.4375rem;
+    overflow: hidden;
+    border-radius: 999px;
     background: var(--ui-color-surface-muted);
-    color: var(--ui-color-foreground-secondary);
   }
 
-  .ti-stat__icon svg {
-    width: 1.125rem;
-    height: 1.125rem;
+  .ti-progress__fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 240ms ease;
   }
 
-  .ti-stat__icon--success {
-    background: color-mix(in oklab, var(--ui-color-success) 12%, transparent);
-    color: var(--ui-color-success-strong);
+  .ti-progress__fill--success {
+    background: var(--ui-color-success);
   }
 
-  .ti-stat__icon--primary {
-    background: color-mix(in oklab, var(--ui-color-primary) 12%, transparent);
-    color: var(--ui-color-primary-strong);
+  .ti-progress__fill--primary {
+    background: var(--ui-color-primary);
   }
 
-  .ti-stat__icon--info {
-    background: color-mix(in oklab, var(--ui-color-info) 12%, transparent);
-    color: var(--ui-color-info-strong);
+  .ti-progress__fill--warning {
+    background: var(--ui-color-warning);
   }
 
-  .ti-stat__content {
+  .ti-progress__fill--danger {
+    background: var(--ui-color-danger);
+  }
+
+  .ti-hero-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-top: 0.875rem;
+    padding-top: 0.875rem;
+    border-top: 1px solid color-mix(in oklab, var(--ui-color-border) 70%, transparent);
+  }
+
+  .ti-hero-metric {
     display: flex;
-    flex: 1 1 auto;
     flex-direction: column;
     gap: 0.125rem;
     min-width: 0;
   }
 
-  .ti-stat__label {
-    overflow: hidden;
+  .ti-hero-metric__label {
     color: var(--ui-color-foreground-muted);
     font-size: var(--ui-tag-font-size-md);
     line-height: var(--ui-tag-line-height-md);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
-  .ti-stat__value {
+  .ti-hero-metric__value,
+  .ti-hero-metric__action {
     overflow: hidden;
     color: var(--ui-color-foreground);
-    font-size: 1.375rem;
+    font-size: 1.25rem;
     font-variant-numeric: tabular-nums;
     font-weight: 600;
     line-height: 1.25;
@@ -112,13 +116,28 @@
     white-space: nowrap;
   }
 
-  .ti-stat__value small {
+  .ti-hero-metric__value small,
+  .ti-hero-metric__action small {
     color: var(--ui-color-foreground-muted);
     font-size: var(--ui-tag-font-size-md);
     font-weight: 400;
   }
 
-  .ti-stat__hint {
+  .ti-hero-metric__action {
+    width: fit-content;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-color-danger-strong);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .ti-hero-metric__action:hover {
+    text-decoration: underline;
+  }
+
+  .ti-hero-metric__hint {
     overflow: hidden;
     color: var(--ui-color-foreground-muted);
     font-size: var(--ui-tag-font-size-md);
@@ -127,13 +146,190 @@
     white-space: nowrap;
   }
 
+  .ti-quota-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.375rem;
+    color: var(--ui-color-foreground-muted);
+    font-size: var(--ui-tag-font-size-md);
+  }
+
+  .ti-quota-meta__count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ti-quota-meta__count strong {
+    color: var(--ui-color-foreground);
+    font-weight: 600;
+  }
+
+  .ti-provider-note {
+    margin: 0;
+    color: var(--ui-color-foreground-muted);
+    font-size: var(--ui-tag-font-size-md);
+  }
+
+  .ti-policy-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-top: 0.875rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid color-mix(in oklab, var(--ui-color-border) 70%, transparent);
+  }
+
+  .ti-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.4375rem;
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-color-surface-muted);
+    color: var(--ui-color-foreground-secondary);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .ti-chip--info {
+    background: color-mix(in oklab, var(--ui-color-info) 12%, transparent);
+    color: var(--ui-color-info-strong);
+    font-weight: 500;
+  }
+
   .ti-records-card {
     min-width: 0;
   }
 
-  .ti-records-processing {
+  .ti-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    width: 100%;
+  }
+
+  .ti-segmented {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.125rem;
+    padding: 0.1875rem;
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-color-surface-muted);
+  }
+
+  .ti-segmented__item {
     display: inline-flex;
     align-items: center;
+    gap: 0.3125rem;
+    height: 1.625rem;
+    padding: 0 0.625rem;
+    border: 0;
+    border-radius: var(--ui-radius-sm);
+    background: transparent;
+    color: var(--ui-color-foreground-muted);
+    font-size: var(--ui-control-font-size-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+
+  .ti-segmented__item:hover {
+    color: var(--ui-color-foreground);
+  }
+
+  .ti-segmented__item--active {
+    background: var(--ui-color-surface);
+    color: var(--ui-color-foreground);
+    font-weight: 600;
+  }
+
+  .ti-segmented__count {
+    color: var(--ui-color-foreground-subtle);
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ti-segmented__count--danger {
+    color: var(--ui-color-danger-strong);
+    font-weight: 600;
+  }
+
+  .ti-toolbar__right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .ti-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: var(--ui-control-height-sm);
+    padding: 0 var(--ui-control-padding-x-sm);
+    border: 1px solid var(--ui-color-border);
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-color-surface);
+    color: var(--ui-color-foreground);
+  }
+
+  .ti-search:focus-within {
+    border-color: var(--ui-color-primary);
+  }
+
+  .ti-search__icon {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--ui-color-foreground-subtle);
+  }
+
+  .ti-search__input {
+    width: 10rem;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-color-foreground);
+    font-size: var(--ui-control-font-size-sm);
+    outline: none;
+  }
+
+  .ti-search__input::placeholder {
+    color: var(--ui-color-foreground-subtle);
+  }
+
+  .ti-search__clear {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-color-foreground-subtle);
+    cursor: pointer;
+  }
+
+  .ti-search__clear:hover {
+    color: var(--ui-color-foreground);
+  }
+
+  .ti-search__clear svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .ti-list-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 11rem;
+    padding: 1rem;
   }
 
   .ti-record-list {
@@ -144,8 +340,8 @@
 
   .ti-record {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(9.5rem, auto) auto;
-    grid-template-areas: 'main status sizes time';
+    grid-template-columns: minmax(0, 1fr) auto minmax(9.5rem, auto) minmax(5.5rem, auto);
+    grid-template-areas: 'main status sizes tail';
     align-items: center;
     gap: 0.75rem 1rem;
     padding: 0.75rem 1rem;
@@ -172,8 +368,8 @@
     display: inline-grid;
     flex: none;
     place-items: center;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: 2.375rem;
+    height: 2.375rem;
     border: 1px solid var(--ui-color-border);
     border-radius: var(--ui-radius-md);
     background: var(--ui-color-surface-subtle);
@@ -271,9 +467,15 @@
     line-height: 1.4;
   }
 
+  .ti-record__tail {
+    display: flex;
+    grid-area: tail;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
   .ti-record__time {
     display: flex;
-    grid-area: time;
     flex-direction: column;
     align-items: flex-end;
     gap: 0.125rem;
@@ -288,165 +490,21 @@
     color: var(--ui-color-foreground-subtle);
   }
 
-  .ti-widget {
-    container: tinyimage-widget / inline-size;
-  }
-
-  .ti-widget__title {
+  .ti-pagination {
     display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-width: 0;
-  }
-
-  .ti-widget__mark {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 1.5rem;
-    height: 1.5rem;
-    border-radius: var(--ui-radius-sm);
-    background: color-mix(in oklab, var(--ui-color-primary) 12%, transparent);
-    color: var(--ui-color-primary-strong);
-  }
-
-  .ti-widget__mark svg {
-    width: 0.875rem;
-    height: 0.875rem;
-  }
-
-  .ti-widget__title > span:last-child {
-    overflow: hidden;
-    color: var(--ui-color-foreground);
-    font-size: 0.875rem;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ti-widget__link {
-    color: var(--ui-color-foreground-muted);
-    font-size: var(--ui-tag-font-size-md);
-    line-height: var(--ui-tag-line-height-md);
-    text-decoration: none;
-    white-space: nowrap;
-  }
-
-  .ti-widget__link:hover {
-    color: var(--ui-color-foreground);
-  }
-
-  .ti-widget__body {
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-    height: 100%;
-    min-height: 0;
-    padding: 0.625rem 0.75rem;
-  }
-
-  .ti-widget__metrics {
-    display: grid;
-    flex: 1 1 auto;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-content: center;
-    gap: 0.375rem 0.75rem;
-    min-height: 0;
-  }
-
-  .ti-widget__metric {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-    min-width: 0;
-  }
-
-  .ti-widget__label {
-    overflow: hidden;
-    color: var(--ui-color-foreground-muted);
-    font-size: 0.6875rem;
-    line-height: 1.3;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ti-widget__value {
-    overflow: hidden;
-    color: var(--ui-color-foreground);
-    font-size: 1.0625rem;
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ti-widget__value small {
-    color: var(--ui-color-foreground-muted);
-    font-size: 0.6875rem;
-    font-weight: 400;
-  }
-
-  .ti-widget__state {
-    display: flex;
-    flex: 1 1 auto;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    min-height: 4rem;
-    color: var(--ui-color-foreground-muted);
-    font-size: var(--ui-tag-font-size-md);
-  }
-
-  .ti-widget__state--error {
-    flex-direction: column;
-    color: var(--ui-color-danger-strong);
-  }
-
-  .ti-widget__footer {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    min-width: 0;
-    padding-top: 0.25rem;
-    border-top: 1px solid color-mix(in oklab, var(--ui-color-border) 70%, transparent);
-  }
-
-  .ti-widget__provider,
-  .ti-widget__processing {
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-  }
-
-  .ti-widget__name {
-    overflow: hidden;
-    color: var(--ui-color-foreground-subtle);
-    font-size: 0.6875rem;
-    line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  @container tinyimage-widget (min-width: 440px) {
-    .ti-widget__metrics {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      align-content: start;
-    }
+    justify-content: flex-end;
   }
 
   @container tinyimage-page (max-width: 900px) {
-    .ti-stats {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .ti-hero {
+      grid-template-columns: 1fr;
     }
 
     .ti-record {
       grid-template-columns: minmax(0, 1fr) auto;
       grid-template-areas:
         'main status'
-        'sizes time';
+        'sizes tail';
     }
 
     .ti-record__sizes {
@@ -461,7 +519,7 @@
   }
 
   @container tinyimage-page (max-width: 560px) {
-    .ti-stats {
+    .ti-hero-metrics {
       grid-template-columns: 1fr;
     }
 
@@ -471,15 +529,16 @@
         'main'
         'status'
         'sizes'
-        'time';
+        'tail';
     }
 
-    .ti-record__status {
+    .ti-record__status,
+    .ti-record__tail {
       justify-content: flex-start;
     }
 
-    .ti-record__time {
-      justify-content: flex-start;
+    .ti-search__input {
+      width: 7.5rem;
     }
   }
 }

@@ -1,15 +1,14 @@
 package cc.ryanc.tinyimage.config;
 
-import cc.ryanc.tinyimage.provider.CompressionException;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import cc.ryanc.tinyimage.provider.CompressionProvider;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
-import run.halo.app.extension.ReactiveExtensionClient;
-import run.halo.app.extension.Secret;
 import run.halo.app.plugin.ReactiveSettingFetcher;
 
 @Slf4j
@@ -19,11 +18,9 @@ public class TinyImageSettingsService {
 
     public static final String SETTING_GROUP = "basic";
 
-    public static final String API_KEY_FIELD = "apiKey";
+    private static final Set<String> VALID_PRESERVE_FIELDS = Set.of("copyright", "creation", "location");
 
     private final ReactiveSettingFetcher settingFetcher;
-
-    private final ReactiveExtensionClient client;
 
     public Mono<TinyImageSettings> getSettings() {
         return settingFetcher
@@ -36,58 +33,11 @@ public class TinyImageSettingsService {
                 });
     }
 
-    public Mono<ConfigurationStatus> checkSecretConfiguration(TinyImageSettings settings) {
-        return lookupApiKey(settings).map(ApiKeyLookup::status);
-    }
-
-    public Mono<String> requireApiKey(TinyImageSettings settings) {
-        return lookupApiKey(settings).flatMap(lookup -> {
-            if (lookup.status().isReady() && lookup.value() != null) {
-                return Mono.just(lookup.value());
-            }
-            return Mono.error(new CompressionException(
-                    lookup.status().getCode(), CompressionException.ErrorScope.JOB, messageFor(lookup.status())));
+    public <T> Mono<T> getGroupSettings(String group, Class<T> type, T defaultValue) {
+        return settingFetcher.fetch(group, type).defaultIfEmpty(defaultValue).onErrorResume(error -> {
+            log.warn("Failed to read TinyImage setting group {}; using defaults", group);
+            return Mono.just(defaultValue);
         });
-    }
-
-    private Mono<ApiKeyLookup> lookupApiKey(TinyImageSettings settings) {
-        var secretName = settings.getApiKeySecretName();
-        if (!StringUtils.hasText(secretName)) {
-            return Mono.just(new ApiKeyLookup(null, ConfigurationStatus.NOT_CONFIGURED));
-        }
-        return client.fetch(Secret.class, secretName)
-                .map(secret -> {
-                    var value = readSecretValue(secret);
-                    if (!StringUtils.hasText(value)) {
-                        return new ApiKeyLookup(null, ConfigurationStatus.SECRET_INVALID);
-                    }
-                    return new ApiKeyLookup(value, ConfigurationStatus.READY);
-                })
-                .defaultIfEmpty(new ApiKeyLookup(null, ConfigurationStatus.SECRET_MISSING))
-                .onErrorResume(error -> {
-                    log.warn("Failed to read secret referenced by TinyImage setting: {}", secretName);
-                    return Mono.just(new ApiKeyLookup(null, ConfigurationStatus.SECRET_READ_FAILED));
-                });
-    }
-
-    private static String readSecretValue(Secret secret) {
-        Map<String, String> stringData = secret.getStringData();
-        if (stringData != null) {
-            var value = stringData.get(API_KEY_FIELD);
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        Map<String, byte[]> data = secret.getData();
-        if (data == null) {
-            return null;
-        }
-        byte[] bytes = data.get(API_KEY_FIELD);
-        if (bytes == null || bytes.length == 0) {
-            return null;
-        }
-        var value = new String(bytes, StandardCharsets.UTF_8).trim();
-        return StringUtils.hasText(value) ? value : null;
     }
 
     private TinyImageSettings normalize(TinyImageSettings settings) {
@@ -100,19 +50,46 @@ public class TinyImageSettingsService {
             settings.setProvider(settings.getProvider().trim());
         }
         settings.setMaxConcurrency(Math.max(1, Math.min(settings.getMaxConcurrency(), 4)));
+        settings.setMinFileSizeKb(Math.max(0L, settings.getMinFileSizeKb()));
+        if (settings.getEnabledMediaTypes() == null) {
+            settings.setEnabledMediaTypes(TinyImageSettings.DEFAULT_MEDIA_TYPES);
+        } else {
+            var normalizedTypes = settings.getEnabledMediaTypes().stream()
+                    .map(CompressionProvider::normalizeMediaType)
+                    .filter(StringUtils::hasText)
+                    .distinct()
+                    .toList();
+            settings.setEnabledMediaTypes(normalizedTypes);
+        }
+        if (settings.getMaxWidth() != null && settings.getMaxWidth() <= 0) {
+            settings.setMaxWidth(null);
+        }
+        if (settings.getMaxHeight() != null && settings.getMaxHeight() <= 0) {
+            settings.setMaxHeight(null);
+        }
+        if (settings.getPreserveMetadata() == null) {
+            settings.setPreserveMetadata(List.of());
+        } else {
+            var normalizedPreserve = settings.getPreserveMetadata().stream()
+                    .filter(StringUtils::hasText)
+                    .map(value -> value.trim().toLowerCase(Locale.ROOT))
+                    .filter(VALID_PRESERVE_FIELDS::contains)
+                    .distinct()
+                    .toList();
+            settings.setPreserveMetadata(normalizedPreserve);
+        }
         return settings;
     }
 
-    public static String messageFor(ConfigurationStatus status) {
+    public static String defaultMessageFor(ConfigurationStatus status) {
         return switch (status) {
-            case NOT_CONFIGURED -> "尚未配置 TinyPNG API Key";
-            case SECRET_MISSING -> "API Key 所属 Secret 不存在";
-            case SECRET_INVALID -> "Secret 中缺少有效的 apiKey 字段";
-            case SECRET_READ_FAILED -> "无法读取 API Key 所属 Secret";
-            case PROVIDER_UNAVAILABLE -> "当前配置的压缩平台不可用";
+            case NOT_CONFIGURED -> "尚未完成压缩平台配置";
+            case SECRET_MISSING -> "引用的密钥不存在，请重新选择";
+            case SECRET_INVALID -> "密钥中缺少必需的凭据字段";
+            case SECRET_READ_FAILED -> "无法读取压缩平台密钥";
+            case INVALID_CONFIG -> "压缩平台配置无效";
+            case PROVIDER_UNAVAILABLE -> "当前选择的压缩平台不可用";
             case READY -> "";
         };
     }
-
-    private record ApiKeyLookup(String value, ConfigurationStatus status) {}
 }

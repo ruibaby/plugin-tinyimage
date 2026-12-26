@@ -29,7 +29,10 @@ const handleCompress = async () => {
     Toast[feedback.type](feedback.message)
     props.clearSelection()
     if (result.queued > 0) {
-      await queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:records'] }),
+      ])
       watchCompressionCompletion(queryClient)
     }
     await props.refresh()

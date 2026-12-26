@@ -5,9 +5,13 @@ import cc.ryanc.tinyimage.extension.CompressionStatus;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
@@ -16,14 +20,22 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
+import run.halo.app.extension.PageRequestImpl;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.index.query.Query;
+import run.halo.app.extension.index.query.QueryFactory;
+import run.halo.app.extension.router.selector.FieldSelector;
 
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class CompressionRecordStore {
 
     private final ReactiveExtensionClient client;
+
+    private final ExtensionUpdateHelper updateHelper;
 
     public static String recordName(String attachmentName, String providerId) {
         return UUID.nameUUIDFromBytes((attachmentName + ":" + providerId).getBytes(StandardCharsets.UTF_8))
@@ -39,8 +51,8 @@ public class CompressionRecordStore {
         var mediaType =
                 attachment.getSpec() == null ? null : attachment.getSpec().getMediaType();
         var now = Instant.now();
-        return client.fetch(CompressionRecord.class, name)
-                .flatMap(existing -> {
+        return updateHelper
+                .updateWithRetry(CompressionRecord.class, name, existing -> {
                     var spec = ensureSpec(existing);
                     spec.setAttachmentName(attachmentName);
                     spec.setDisplayName(displayName);
@@ -57,7 +69,7 @@ public class CompressionRecordStore {
                     spec.setStartedAt(null);
                     spec.setFinishedAt(null);
                     spec.setDurationMs(null);
-                    return client.update(existing);
+                    return Mono.just(existing);
                 })
                 .switchIfEmpty(Mono.defer(() -> {
                     var metadata = new Metadata();
@@ -98,6 +110,7 @@ public class CompressionRecordStore {
             @Nullable Integer originalHeight,
             @Nullable Integer compressedWidth,
             @Nullable Integer compressedHeight,
+            boolean resized,
             @Nullable Integer usageCount,
             @Nullable String usageMonth,
             @Nullable Instant startedAt,
@@ -112,6 +125,7 @@ public class CompressionRecordStore {
             spec.setOriginalHeight(originalHeight);
             spec.setCompressedWidth(compressedWidth);
             spec.setCompressedHeight(compressedHeight);
+            spec.setResized(resized ? Boolean.TRUE : null);
             applyUsage(spec, usageCount, usageMonth);
             spec.setErrorCode(null);
             spec.setErrorMessage(null);
@@ -123,6 +137,7 @@ public class CompressionRecordStore {
             String recordName, String providerId, Attachment attachment) {
         var originalSize = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.ORIGINAL_SIZE));
         var savedBytes = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.SAVED_BYTES));
+        var resized = "true".equalsIgnoreCase(AttachmentMetadata.annotation(attachment, AttachmentMetadata.RESIZED));
         var compressedSize =
                 attachment.getSpec() == null || attachment.getSpec().getSize() == null
                         ? null
@@ -140,6 +155,7 @@ public class CompressionRecordStore {
                 null,
                 null,
                 null,
+                resized,
                 null,
                 null,
                 compressedAt,
@@ -169,6 +185,7 @@ public class CompressionRecordStore {
             spec.setOriginalHeight(originalHeight);
             spec.setCompressedWidth(compressedWidth);
             spec.setCompressedHeight(compressedHeight);
+            spec.setResized(null);
             applyUsage(spec, usageCount, usageMonth);
             spec.setErrorCode(null);
             spec.setErrorMessage(null);
@@ -199,6 +216,35 @@ public class CompressionRecordStore {
         });
     }
 
+    public Mono<Void> deleteIfQueued(String recordName) {
+        return client.fetch(CompressionRecord.class, recordName)
+                .filter(record -> record.getSpec() != null && record.getSpec().getStatus() == CompressionStatus.QUEUED)
+                .flatMap(client::delete)
+                .onErrorResume(error -> {
+                    log.debug("Failed to delete cancelled queued record {}: {}", recordName, error.getMessage());
+                    return Mono.empty();
+                })
+                .then();
+    }
+
+    public Mono<Void> deleteByAttachmentName(String attachmentName) {
+        if (!StringUtils.hasText(attachmentName)) {
+            return Mono.empty();
+        }
+        var options = new ListOptions()
+                .setFieldSelector(
+                        FieldSelector.of(QueryFactory.equal(CompressionRecord.INDEX_ATTACHMENT_NAME, attachmentName)));
+        return client.listAll(CompressionRecord.class, options, Sort.unsorted())
+                .flatMap(record -> client.delete(record).onErrorResume(error -> {
+                    log.debug(
+                            "Failed to clean up CompressionRecord {} for deleted attachment {}",
+                            record.getMetadata().getName(),
+                            attachmentName);
+                    return Mono.empty();
+                }))
+                .then();
+    }
+
     public Mono<CompressionRecord> find(String recordName) {
         return client.fetch(CompressionRecord.class, recordName);
     }
@@ -207,11 +253,50 @@ public class CompressionRecordStore {
         return client.listAll(CompressionRecord.class, new ListOptions(), Sort.unsorted());
     }
 
+    public Flux<CompressionRecord> listByStatuses(Set<CompressionStatus> statuses) {
+        if (statuses == null || statuses.isEmpty()) {
+            return Flux.empty();
+        }
+        var values = statuses.stream()
+                .map(status -> status.name().toLowerCase(Locale.ROOT))
+                .toList();
+        var options = new ListOptions()
+                .setFieldSelector(FieldSelector.of(QueryFactory.in(CompressionRecord.INDEX_STATUS, values)));
+        return client.listAll(CompressionRecord.class, options, Sort.unsorted());
+    }
+
+    public Mono<ListResult<CompressionRecord>> listPage(
+            @Nullable String status, @Nullable String provider, @Nullable String keyword, int page, int size) {
+        var queries = new ArrayList<Query>();
+        if (StringUtils.hasText(status)) {
+            var normalizedStatus = status.trim().toLowerCase(Locale.ROOT);
+            if ("processing".equals(normalizedStatus)) {
+                queries.add(QueryFactory.in(CompressionRecord.INDEX_STATUS, "queued", "running"));
+            } else {
+                queries.add(QueryFactory.equal(CompressionRecord.INDEX_STATUS, normalizedStatus));
+            }
+        }
+        if (StringUtils.hasText(provider)) {
+            queries.add(QueryFactory.equal(CompressionRecord.INDEX_PROVIDER, provider.trim()));
+        }
+        if (StringUtils.hasText(keyword)) {
+            queries.add(QueryFactory.contains(
+                    CompressionRecord.INDEX_DISPLAY_NAME, keyword.trim().toLowerCase(Locale.ROOT)));
+        }
+        var options = new ListOptions();
+        if (!queries.isEmpty()) {
+            Query combined = queries.size() == 1 ? queries.get(0) : QueryFactory.and(queries);
+            options.setFieldSelector(FieldSelector.of(combined));
+        }
+        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME));
+        return client.listBy(CompressionRecord.class, options, PageRequestImpl.of(page, size, sort));
+    }
+
     private Mono<CompressionRecord> updateRecord(
             String recordName, Consumer<CompressionRecord.CompressionRecordSpec> mutator) {
-        return client.fetch(CompressionRecord.class, recordName).flatMap(record -> {
+        return updateHelper.updateWithRetry(CompressionRecord.class, recordName, record -> {
             mutator.accept(ensureSpec(record));
-            return client.update(record);
+            return Mono.just(record);
         });
     }
 
@@ -229,6 +314,7 @@ public class CompressionRecordStore {
         spec.setOriginalHeight(null);
         spec.setCompressedWidth(null);
         spec.setCompressedHeight(null);
+        spec.setResized(null);
     }
 
     private static void applyUsage(

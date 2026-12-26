@@ -8,6 +8,8 @@ import static org.springframework.web.reactive.function.server.RequestPredicates
 import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.core.EnqueueSummary;
 import cc.ryanc.tinyimage.provider.CompressionException;
+import cc.ryanc.tinyimage.provider.ConnectionTestResult;
+import cc.ryanc.tinyimage.stats.CompressionRecordView;
 import cc.ryanc.tinyimage.stats.TinyImageStats;
 import cc.ryanc.tinyimage.stats.TinyImageStatsService;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -25,6 +27,7 @@ import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
+import run.halo.app.extension.ListResult;
 
 @Component
 @RequiredArgsConstructor
@@ -46,13 +49,48 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                         this::getStats,
                         builder -> builder.operationId("GetTinyImageStats")
                                 .tag(TAG)
-                                .description("Get TinyImage compression statistics and recent records.")
+                                .description("Get TinyImage compression statistics, configuration, and quota.")
                                 .parameter(parameterBuilder()
                                         .in(ParameterIn.QUERY)
                                         .name("limit")
                                         .required(false)
-                                        .description("Maximum recent records to return, from 1 to 100."))
+                                        .description("Maximum recent records to embed (0 to 100)."))
                                 .response(responseBuilder().implementation(TinyImageStats.class)))
+                .GET(
+                        "/records",
+                        this::listRecords,
+                        builder -> builder.operationId("ListTinyImageRecords")
+                                .tag(TAG)
+                                .description("List paginated TinyImage compression records with filters.")
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("page")
+                                        .required(false)
+                                        .description("1-based page number."))
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("size")
+                                        .required(false)
+                                        .description("Page size, from 1 to 100."))
+                                .parameter(
+                                        parameterBuilder()
+                                                .in(ParameterIn.QUERY)
+                                                .name("status")
+                                                .required(false)
+                                                .description(
+                                                        "Filter by status: compressed, skipped, failed, queued, running, processing."))
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("provider")
+                                        .required(false)
+                                        .description("Filter by provider ID."))
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("keyword")
+                                        .required(false)
+                                        .description("Filter by attachment display name."))
+                                .response(responseBuilder()
+                                        .implementation(ListResult.generateGenericClass(CompressionRecordView.class))))
                 .POST(
                         "/attachments/-/compress",
                         contentType(MediaType.APPLICATION_JSON),
@@ -60,11 +98,25 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                         builder -> builder.operationId("CompressTinyImageAttachments")
                                 .tag(TAG)
                                 .description(
-                                        "Queue selected attachments or all unprocessed library images for compression.")
+                                        "Queue selected attachments, all unprocessed library images, or all failed records.")
                                 .requestBody(requestBodyBuilder()
                                         .required(true)
                                         .implementation(CompressAttachmentsRequest.class))
                                 .response(responseBuilder().implementation(CompressAttachmentsResponse.class)))
+                .POST(
+                        "/jobs/-/cancel",
+                        this::cancelJobs,
+                        builder -> builder.operationId("CancelTinyImageJobs")
+                                .tag(TAG)
+                                .description("Cancel pending queued compression jobs and clear halt state.")
+                                .response(responseBuilder().implementation(CancelJobsResponse.class)))
+                .POST(
+                        "/providers/-/test",
+                        this::testProvider,
+                        builder -> builder.operationId("TestTinyImageProvider")
+                                .tag(TAG)
+                                .description("Verify active compression provider credentials and refresh quota.")
+                                .response(responseBuilder().implementation(ConnectionTestResult.class)))
                 .build();
     }
 
@@ -83,31 +135,57 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
         return statsService.getStats(limit).flatMap(stats -> ServerResponse.ok().bodyValue(stats));
     }
 
+    private Mono<ServerResponse> listRecords(ServerRequest request) {
+        Integer page;
+        Integer size;
+        try {
+            page = request.queryParam("page").map(Integer::valueOf).orElse(null);
+            size = request.queryParam("size").map(Integer::valueOf).orElse(null);
+        } catch (NumberFormatException error) {
+            return Mono.error(new ServerWebInputException("分页参数无效"));
+        }
+        var status = request.queryParam("status").orElse(null);
+        var provider = request.queryParam("provider").orElse(null);
+        var keyword = request.queryParam("keyword").orElse(null);
+        return statsService
+                .listRecords(status, provider, keyword, page, size)
+                .flatMap(result -> ServerResponse.ok().bodyValue(result));
+    }
+
     private Mono<ServerResponse> compressAttachments(ServerRequest request) {
         return request.bodyToMono(CompressAttachmentsRequest.class)
                 .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空")))
                 .flatMap(payload -> {
                     boolean scanAll = Boolean.TRUE.equals(payload.scanAll());
+                    boolean retryFailed = Boolean.TRUE.equals(payload.retryFailed());
                     var rawNames = payload.attachmentNames() == null ? List.<String>of() : payload.attachmentNames();
-                    if (scanAll && !rawNames.isEmpty()) {
-                        return Mono.error(new ServerWebInputException("scanAll 与 attachmentNames 不能同时提供"));
+                    int modeCount = (scanAll ? 1 : 0) + (retryFailed ? 1 : 0) + (!rawNames.isEmpty() ? 1 : 0);
+                    if (modeCount > 1) {
+                        return Mono.error(new ServerWebInputException("scanAll、retryFailed 与 attachmentNames 不能同时提供"));
                     }
-                    if (!scanAll && rawNames.isEmpty()) {
-                        return Mono.error(new ServerWebInputException("请选择需要压缩的附件或启用 scanAll"));
+                    if (modeCount == 0) {
+                        return Mono.error(new ServerWebInputException("请选择需要压缩的附件或指定批量操作模式"));
                     }
                     if (rawNames.size() > MAX_ATTACHMENT_NAMES) {
                         return Mono.error(new ServerWebInputException("单次最多压缩 " + MAX_ATTACHMENT_NAMES + " 个附件"));
                     }
-                    var names = scanAll
-                            ? List.<String>of()
-                            : new ArrayList<>(new LinkedHashSet<>(rawNames.stream()
+                    var names = (!scanAll && !retryFailed)
+                            ? new ArrayList<>(new LinkedHashSet<>(rawNames.stream()
                                     .filter(name -> name != null && !name.isBlank())
                                     .map(String::trim)
-                                    .toList()));
-                    if (!scanAll && names.isEmpty()) {
+                                    .toList()))
+                            : List.<String>of();
+                    if (!scanAll && !retryFailed && names.isEmpty()) {
                         return Mono.error(new ServerWebInputException("请选择需要压缩的附件"));
                     }
-                    var summaryMono = scanAll ? jobService.enqueueAllUnprocessed() : jobService.enqueueNames(names);
+                    Mono<EnqueueSummary> summaryMono;
+                    if (scanAll) {
+                        summaryMono = jobService.enqueueAllUnprocessed();
+                    } else if (retryFailed) {
+                        summaryMono = jobService.enqueueFailed();
+                    } else {
+                        summaryMono = jobService.enqueueNames(names);
+                    }
                     return summaryMono
                             .map(summary -> toResponse(scanAll, summary))
                             .onErrorMap(
@@ -117,6 +195,20 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                                     error -> new ServerWebInputException(error.getMessage()))
                             .flatMap(response -> ServerResponse.ok().bodyValue(response));
                 });
+    }
+
+    private Mono<ServerResponse> cancelJobs(ServerRequest request) {
+        return jobService
+                .cancelPending()
+                .map(summary -> new CancelJobsResponse(summary.cancelled(), summary.running()))
+                .flatMap(response -> ServerResponse.ok().bodyValue(response));
+    }
+
+    private Mono<ServerResponse> testProvider(ServerRequest request) {
+        return jobService
+                .testActiveProviderConnection()
+                .onErrorMap(CompressionException.class, error -> new ServerWebInputException(error.getMessage()))
+                .flatMap(result -> ServerResponse.ok().bodyValue(result));
     }
 
     private static CompressAttachmentsResponse toResponse(boolean scanAll, EnqueueSummary summary) {

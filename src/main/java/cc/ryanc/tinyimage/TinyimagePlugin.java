@@ -3,10 +3,13 @@ package cc.ryanc.tinyimage;
 import cc.ryanc.tinyimage.core.AttachmentAutoCompressionTrigger;
 import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
+import java.time.Instant;
+import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import run.halo.app.extension.Scheme;
 import run.halo.app.extension.SchemeManager;
+import run.halo.app.extension.index.IndexSpecs;
 import run.halo.app.plugin.BasePlugin;
 import run.halo.app.plugin.PluginContext;
 
@@ -43,7 +46,7 @@ public class TinyimagePlugin extends BasePlugin {
 
     @Override
     public void start() {
-        schemeManager.register(CompressionRecord.class);
+        schemeManager.register(CompressionRecord.class, TinyimagePlugin::configureCompressionRecordIndexes);
         compressionJobService.start();
         autoCompressionTrigger.start();
         log.info("TinyImage plugin started");
@@ -55,5 +58,38 @@ public class TinyimagePlugin extends BasePlugin {
         compressionJobService.stop();
         schemeManager.unregister(Scheme.buildFromType(CompressionRecord.class));
         log.info("TinyImage plugin stopped");
+    }
+
+    static void configureCompressionRecordIndexes(IndexSpecs<CompressionRecord> indexSpecs) {
+        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(
+                        CompressionRecord.INDEX_ATTACHMENT_NAME, String.class)
+                .nullable(true)
+                .indexFunc(record ->
+                        record.getSpec() == null ? null : record.getSpec().getAttachmentName()));
+        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_DISPLAY_NAME, String.class)
+                .nullable(true)
+                .indexFunc(record -> {
+                    if (record.getSpec() == null || record.getSpec().getDisplayName() == null) {
+                        return null;
+                    }
+                    return record.getSpec().getDisplayName().toLowerCase(Locale.ROOT);
+                }));
+        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_PROVIDER, String.class)
+                .nullable(true)
+                .indexFunc(record ->
+                        record.getSpec() == null ? null : record.getSpec().getProvider()));
+        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_STATUS, String.class)
+                .nullable(true)
+                .indexFunc(
+                        record -> record.getSpec() == null || record.getSpec().getStatus() == null
+                                ? null
+                                : record.getSpec().getStatus().name().toLowerCase(Locale.ROOT)));
+        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_USAGE_MONTH, String.class)
+                .nullable(true)
+                .indexFunc(record ->
+                        record.getSpec() == null ? null : record.getSpec().getUsageMonth()));
+        indexSpecs.add(IndexSpecs.<CompressionRecord, Instant>single(CompressionRecord.INDEX_SORT_TIME, Instant.class)
+                .nullable(true)
+                .indexFunc(CompressionRecord::resolveSortTime));
     }
 }

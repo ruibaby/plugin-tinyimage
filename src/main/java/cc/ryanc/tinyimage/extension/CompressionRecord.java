@@ -3,6 +3,7 @@ package cc.ryanc.tinyimage.extension;
 import java.time.Instant;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import org.jspecify.annotations.Nullable;
 import run.halo.app.extension.AbstractExtension;
 import run.halo.app.extension.GVK;
 
@@ -16,7 +17,30 @@ import run.halo.app.extension.GVK;
         singular = "compressionrecord")
 public class CompressionRecord extends AbstractExtension {
 
+    public static final String INDEX_ATTACHMENT_NAME = "spec.attachmentName";
+    public static final String INDEX_DISPLAY_NAME = "spec.displayName";
+    public static final String INDEX_PROVIDER = "spec.provider";
+    public static final String INDEX_STATUS = "spec.status";
+    public static final String INDEX_USAGE_MONTH = "spec.usageMonth";
+    public static final String INDEX_SORT_TIME = "spec.sortTime";
+
     private CompressionRecordSpec spec;
+
+    @Nullable
+    public Instant resolveSortTime() {
+        if (spec != null) {
+            if (spec.getFinishedAt() != null) {
+                return spec.getFinishedAt();
+            }
+            if (spec.getStartedAt() != null) {
+                return spec.getStartedAt();
+            }
+            if (spec.getQueuedAt() != null) {
+                return spec.getQueuedAt();
+            }
+        }
+        return getMetadata() == null ? null : getMetadata().getCreationTimestamp();
+    }
 
     @Data
     public static class CompressionRecordSpec {
@@ -44,6 +68,8 @@ public class CompressionRecord extends AbstractExtension {
         private Integer compressedWidth;
 
         private Integer compressedHeight;
+
+        private Boolean resized;
 
         private Integer usageCount;
 
