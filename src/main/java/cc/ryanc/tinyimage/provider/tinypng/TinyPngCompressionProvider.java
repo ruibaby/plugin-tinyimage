@@ -14,6 +14,9 @@ import cc.ryanc.tinyimage.provider.ProviderCapabilities;
 import cc.ryanc.tinyimage.provider.ProviderHealth;
 import cc.ryanc.tinyimage.provider.ProviderQuota;
 import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -21,7 +24,9 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 @Component
 @RequiredArgsConstructor
@@ -175,8 +180,14 @@ public class TinyPngCompressionProvider implements CompressionProvider {
                         false));
             }
 
+            long maxDownloadBytes = Math.min(MAX_INPUT_BYTES, Math.max(request.originalSize() * 2L, 5L * 1024 * 1024));
+
             if (needsTransform) {
-                return client.transformAndDownload(upload.location(), apiKey, resizeSpec, preserveFields)
+                return client.transformAndDownload(
+                                upload.location(), apiKey, resizeSpec, preserveFields, maxDownloadBytes)
+                        .flatMap(transformed -> validateResultFormat(
+                                        transformed.file(), transformed.outputType(), requestType)
+                                .thenReturn(transformed))
                         .map(transformed -> {
                             var finalUsage =
                                     transformed.usageCount() != null ? transformed.usageCount() : upload.usageCount();
@@ -203,7 +214,9 @@ public class TinyPngCompressionProvider implements CompressionProvider {
                         });
             }
 
-            return client.download(upload.location(), apiKey, upload.outputSize())
+            return client.download(upload.location(), apiKey, upload.outputSize(), maxDownloadBytes)
+                    .flatMap(compressedFile -> validateResultFormat(compressedFile, outputType, requestType)
+                            .thenReturn(compressedFile))
                     .map(compressedFile -> new CompressionResult(
                             ID,
                             compressedFile,
@@ -217,6 +230,76 @@ public class TinyPngCompressionProvider implements CompressionProvider {
                             new ProviderQuota(upload.usageCount(), usageMonth, quotaLimit),
                             false));
         });
+    }
+
+    private Mono<Void> validateResultFormat(Path file, @Nullable String responseContentType, String expectedMediaType) {
+        return Mono.<Void>fromRunnable(() -> {
+                    if (StringUtils.hasText(responseContentType)) {
+                        var normalizedResp = CompressionProvider.normalizeMediaType(responseContentType);
+                        if (!expectedMediaType.equals(normalizedResp)) {
+                            deleteQuietly(file);
+                            throw new CompressionException(
+                                    CompressionErrorCodes.FORMAT_CHANGED,
+                                    CompressionException.ErrorScope.ATTACHMENT,
+                                    "压缩结果格式与原图不一致");
+                        }
+                    }
+                    if (!matchesMagicBytes(file, expectedMediaType)) {
+                        deleteQuietly(file);
+                        throw new CompressionException(
+                                CompressionErrorCodes.FORMAT_CHANGED,
+                                CompressionException.ErrorScope.ATTACHMENT,
+                                "压缩结果文件内容与原图格式不一致");
+                    }
+                })
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    static boolean matchesMagicBytes(Path file, String mediaType) {
+        try (var in = Files.newInputStream(file)) {
+            byte[] header = in.readNBytes(12);
+            return switch (mediaType) {
+                case "image/png" ->
+                    header.length >= 8
+                            && (header[0] & 0xFF) == 0x89
+                            && header[1] == 0x50
+                            && header[2] == 0x4E
+                            && header[3] == 0x47
+                            && header[4] == 0x0D
+                            && header[5] == 0x0A
+                            && header[6] == 0x1A
+                            && header[7] == 0x0A;
+                case "image/jpeg" ->
+                    header.length >= 3
+                            && (header[0] & 0xFF) == 0xFF
+                            && (header[1] & 0xFF) == 0xD8
+                            && (header[2] & 0xFF) == 0xFF;
+                case "image/webp" ->
+                    header.length >= 12
+                            && header[0] == 'R'
+                            && header[1] == 'I'
+                            && header[2] == 'F'
+                            && header[3] == 'F'
+                            && header[8] == 'W'
+                            && header[9] == 'E'
+                            && header[10] == 'B'
+                            && header[11] == 'P';
+                default -> true;
+            };
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private static void deleteQuietly(@Nullable Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // Best-effort cleanup.
+        }
     }
 
     private Mono<TinyPngSettings> resolveTinyPngConfig() {

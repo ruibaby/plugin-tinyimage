@@ -4,6 +4,7 @@ import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
 import cc.ryanc.tinyimage.provider.CompressionException;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -75,6 +76,48 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         return Mono.fromCallable(() -> saveBlocking(recordName, originalFile)).subscribeOn(Schedulers.boundedElastic());
     }
 
+    @Override
+    public Mono<StoredBackup> inspectForRecord(String recordName) {
+        if (!StringUtils.hasText(recordName) || !isSafeFileName(recordName)) {
+            return Mono.empty();
+        }
+        return Mono.fromCallable(() -> inspectForRecordBlocking(recordName))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(Mono::justOrEmpty);
+    }
+
+    @Nullable
+    public StoredBackup inspectForRecordBlocking(String recordName) {
+        if (!StringUtils.hasText(recordName) || !isSafeFileName(recordName)) {
+            return null;
+        }
+        var fileName = toBackupFileName(recordName);
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        try {
+            Path realRoot = root.toRealPath();
+            Path candidate = realRoot.resolve(fileName).normalize();
+            if (!candidate.startsWith(realRoot) || !candidate.getParent().equals(realRoot)) {
+                return null;
+            }
+            if (Files.isSymbolicLink(candidate) || !Files.isRegularFile(candidate)) {
+                return null;
+            }
+            Path realCandidate = candidate.toRealPath();
+            if (!realCandidate.startsWith(realRoot)
+                    || !realCandidate.getParent().equals(realRoot)) {
+                return null;
+            }
+            long size = Files.size(realCandidate);
+            Instant modifiedAt = Files.getLastModifiedTime(realCandidate).toInstant();
+            return new StoredBackup(fileName, size, modifiedAt, false);
+        } catch (IOException error) {
+            return null;
+        }
+    }
+
     public StoredBackup saveBlocking(String recordName, Path originalFile) {
         var fileName = toBackupFileName(recordName);
         Path root = trashRoot();
@@ -82,17 +125,33 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         try {
             Files.createDirectories(root);
             Path realRoot = root.toRealPath();
-            ensureUsableSpace(realRoot, Files.size(originalFile));
             Path target = realRoot.resolve(fileName).normalize();
             if (!target.startsWith(realRoot) || !target.getParent().equals(realRoot)) {
                 throw unsafeBackupPath();
             }
+            if (Files.isSymbolicLink(target)) {
+                throw unsafeBackupPath();
+            }
+            if (Files.isRegularFile(target)) {
+                log.warn(
+                        "Preserving existing original backup {} instead of overwriting it during retry/recovery",
+                        fileName);
+                long existingSize = Files.size(target);
+                Instant existingTime = Files.getLastModifiedTime(target).toInstant();
+                return new StoredBackup(fileName, existingSize, existingTime, false);
+            }
+            ensureUsableSpace(realRoot, Files.size(originalFile));
             temp = Files.createTempFile(realRoot, ".tinyimage-trash-", ".tmp");
             Files.copy(originalFile, temp, StandardCopyOption.REPLACE_EXISTING);
-            moveReplacing(temp, target);
-            temp = null;
-            long size = Files.size(target);
-            return new StoredBackup(fileName, size, Instant.now());
+            boolean created = moveWithoutReplacing(temp, target);
+            if (created) {
+                temp = null;
+                long size = Files.size(target);
+                return new StoredBackup(fileName, size, Instant.now(), true);
+            }
+            long existingSize = Files.size(target);
+            Instant existingTime = Files.getLastModifiedTime(target).toInstant();
+            return new StoredBackup(fileName, existingSize, existingTime, false);
         } catch (CompressionException error) {
             throw error;
         } catch (IOException error) {
@@ -189,14 +248,18 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
             Path realRoot = root.toRealPath();
             Path candidate = realRoot.resolve(backupFileName).normalize();
             if (!candidate.startsWith(realRoot) || !candidate.getParent().equals(realRoot)) {
-                return;
+                throw unsafeBackupPath();
             }
             if (Files.isSymbolicLink(candidate)) {
-                return;
+                throw unsafeBackupPath();
             }
             Files.deleteIfExists(candidate);
+        } catch (CompressionException error) {
+            throw error;
         } catch (IOException error) {
             log.warn("Failed to delete original backup file {}: {}", backupFileName, error.getMessage());
+            throw new CompressionException(
+                    CompressionErrorCodes.FILE_IO, CompressionException.ErrorScope.ATTACHMENT, "无法删除原图备份文件", error);
         }
     }
 
@@ -285,11 +348,19 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         }
     }
 
-    private static void moveReplacing(Path source, Path target) throws IOException {
+    private static boolean moveWithoutReplacing(Path source, Path target) throws IOException {
         try {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+            return true;
+        } catch (FileAlreadyExistsException error) {
+            return false;
         } catch (AtomicMoveNotSupportedException error) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(source, target);
+                return true;
+            } catch (FileAlreadyExistsException existsError) {
+                return false;
+            }
         }
     }
 

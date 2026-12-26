@@ -79,6 +79,7 @@ class AttachmentAutoCompressionTriggerTest {
         spec.setBackupFileName("rec-3.orig");
         rec.setSpec(spec);
 
+        when(jobService.tryAcquireAttachment("att-3")).thenReturn(true);
         when(recordStore.listByAttachmentName("att-3")).thenReturn(Flux.just(rec));
         when(originalBackupStore.delete("rec-3.orig")).thenReturn(Mono.empty());
         when(recordStore.deleteByAttachmentName("att-3")).thenReturn(Mono.empty());
@@ -86,8 +87,10 @@ class AttachmentAutoCompressionTriggerTest {
         trigger.onDelete(att);
 
         verify(jobService).invalidateLibraryCoverageCache();
+        verify(jobService).tryAcquireAttachment("att-3");
         verify(originalBackupStore).delete("rec-3.orig");
         verify(recordStore).deleteByAttachmentName("att-3");
+        verify(jobService).releaseAttachment("att-3");
     }
 
     private static Attachment attachment(String name, String mediaType) {

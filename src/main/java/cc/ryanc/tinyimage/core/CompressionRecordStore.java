@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +39,16 @@ public class CompressionRecordStore {
     private final ReactiveExtensionClient client;
 
     private final ExtensionUpdateHelper updateHelper;
+
+    private final AtomicLong mutationVersion = new AtomicLong(0);
+
+    public long mutationVersion() {
+        return mutationVersion.get();
+    }
+
+    private void recordMutation() {
+        mutationVersion.incrementAndGet();
+    }
 
     public static String recordName(String attachmentName, String providerId) {
         return UUID.nameUUIDFromBytes((attachmentName + ":" + providerId).getBytes(StandardCharsets.UTF_8))
@@ -89,7 +100,8 @@ public class CompressionRecordStore {
                     record.setMetadata(metadata);
                     record.setSpec(spec);
                     return client.create(record);
-                }));
+                }))
+                .doOnSuccess(ignored -> recordMutation());
     }
 
     public Mono<CompressionRecord> markRunning(String recordName, Instant startedAt) {
@@ -172,6 +184,14 @@ public class CompressionRecordStore {
 
     public Mono<CompressionRecord> markCompressedFromAttachment(
             String recordName, String providerId, Attachment attachment) {
+        return markCompressedFromAttachment(recordName, providerId, attachment, null);
+    }
+
+    public Mono<CompressionRecord> markCompressedFromAttachment(
+            String recordName,
+            String providerId,
+            Attachment attachment,
+            OriginalBackupStore.@Nullable StoredBackup backup) {
         var originalSize = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.ORIGINAL_SIZE));
         var savedBytes = parseLong(AttachmentMetadata.annotation(attachment, AttachmentMetadata.SAVED_BYTES));
         var resized = "true".equalsIgnoreCase(AttachmentMetadata.label(attachment, AttachmentMetadata.RESIZED));
@@ -196,7 +216,8 @@ public class CompressionRecordStore {
                 null,
                 null,
                 compressedAt,
-                compressedAt != null ? compressedAt : Instant.now());
+                compressedAt != null ? compressedAt : Instant.now(),
+                backup);
     }
 
     public Mono<CompressionRecord> markSkipped(
@@ -276,6 +297,7 @@ public class CompressionRecordStore {
         return client.fetch(CompressionRecord.class, recordName)
                 .filter(record -> record.getSpec() != null && record.getSpec().getStatus() == CompressionStatus.QUEUED)
                 .flatMap(client::delete)
+                .doOnSuccess(ignored -> recordMutation())
                 .onErrorResume(error -> {
                     log.debug("Failed to delete cancelled queued record {}: {}", recordName, error.getMessage());
                     return Mono.empty();
@@ -296,13 +318,15 @@ public class CompressionRecordStore {
 
     public Mono<Void> deleteByAttachmentName(String attachmentName) {
         return listByAttachmentName(attachmentName)
-                .flatMap(record -> client.delete(record).onErrorResume(error -> {
-                    log.debug(
-                            "Failed to clean up CompressionRecord {} for deleted attachment {}",
-                            record.getMetadata().getName(),
-                            attachmentName);
-                    return Mono.empty();
-                }))
+                .flatMap(record -> client.delete(record)
+                        .doOnSuccess(ignored -> recordMutation())
+                        .onErrorResume(error -> {
+                            log.debug(
+                                    "Failed to clean up CompressionRecord {} for deleted attachment {}",
+                                    record.getMetadata().getName(),
+                                    attachmentName);
+                            return Mono.empty();
+                        }))
                 .then();
     }
 
@@ -375,10 +399,12 @@ public class CompressionRecordStore {
 
     private Mono<CompressionRecord> updateRecord(
             String recordName, Consumer<CompressionRecord.CompressionRecordSpec> mutator) {
-        return updateHelper.updateWithRetry(CompressionRecord.class, recordName, record -> {
-            mutator.accept(ensureSpec(record));
-            return Mono.just(record);
-        });
+        return updateHelper
+                .updateWithRetry(CompressionRecord.class, recordName, record -> {
+                    mutator.accept(ensureSpec(record));
+                    return Mono.just(record);
+                })
+                .doOnSuccess(ignored -> recordMutation());
     }
 
     private static CompressionRecord.CompressionRecordSpec ensureSpec(CompressionRecord record) {

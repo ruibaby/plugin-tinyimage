@@ -64,19 +64,44 @@ public class AttachmentRestoreService {
                             acc[1] += freedBytes;
                             return acc;
                         })
-                        .flatMap(acc ->
-                                originalBackupStore.deleteAll().thenReturn(new EmptyTrashSummary(acc[0], acc[1]))));
+                        .map(acc -> new EmptyTrashSummary(acc[0], acc[1])));
     }
 
     private Mono<Long> clearRecordBackup(CompressionRecord record) {
-        var recordName = record.getMetadata().getName();
+        var recordName =
+                record.getMetadata() == null ? null : record.getMetadata().getName();
         var spec = record.getSpec();
         var backupFile = spec == null ? null : spec.getBackupFileName();
-        long size = spec == null || spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
+        if (!StringUtils.hasText(recordName) || !StringUtils.hasText(backupFile)) {
+            return Mono.empty();
+        }
+        var attachmentName = spec.getAttachmentName();
+        boolean acquired = false;
+        if (StringUtils.hasText(attachmentName)) {
+            if (!jobService.tryAcquireAttachment(attachmentName)) {
+                log.debug(
+                        "Skipping emptyTrash cleanup for record {} because attachment {} is currently in progress",
+                        recordName,
+                        attachmentName);
+                return Mono.empty();
+            }
+            acquired = true;
+        }
+        final boolean releaseLock = acquired;
+        long size = spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
         return originalBackupStore
                 .delete(backupFile)
-                .then(recordStore.clearBackup(recordName))
-                .thenReturn(size);
+                .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
+                .thenReturn(size)
+                .onErrorResume(error -> {
+                    log.warn("Failed to clear backup {} for record {}: {}", backupFile, recordName, error.getMessage());
+                    return Mono.empty();
+                })
+                .doFinally(signal -> {
+                    if (releaseLock) {
+                        jobService.releaseAttachment(attachmentName);
+                    }
+                });
     }
 
     private Mono<ItemOutcome> deleteOneBackup(String recordName) {
@@ -93,11 +118,25 @@ public class AttachmentRestoreService {
                     if (!StringUtils.hasText(backupFile)) {
                         return Mono.just(ItemOutcome.skipped());
                     }
+                    var attachmentName = spec.getAttachmentName();
+                    boolean acquired = false;
+                    if (StringUtils.hasText(attachmentName)) {
+                        if (!jobService.tryAcquireAttachment(attachmentName)) {
+                            return Mono.just(ItemOutcome.skipped());
+                        }
+                        acquired = true;
+                    }
+                    final boolean releaseLock = acquired;
                     long size = spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
                     return originalBackupStore
                             .delete(backupFile)
-                            .then(recordStore.clearBackup(recordName))
-                            .thenReturn(ItemOutcome.succeeded(size));
+                            .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
+                            .thenReturn(ItemOutcome.succeeded(size))
+                            .doFinally(signal -> {
+                                if (releaseLock) {
+                                    jobService.releaseAttachment(attachmentName);
+                                }
+                            });
                 })
                 .onErrorResume(error -> {
                     log.warn("Failed to delete backup for record {}: {}", recordName, error.getMessage());
@@ -161,6 +200,7 @@ public class AttachmentRestoreService {
                                                         var replaced = new AtomicBoolean(false);
                                                         var committed = new AtomicBoolean(false);
                                                         var rolledBack = new AtomicBoolean(false);
+                                                        var preserveRollbackCopy = new AtomicBoolean(false);
                                                         var commit = contentStore
                                                                 .replaceFile(target, backupPath)
                                                                 .doOnSuccess(ignored -> replaced.set(true))
@@ -168,12 +208,16 @@ public class AttachmentRestoreService {
                                                                         attachmentName, target, backupSize)))
                                                                 .doOnSuccess(ignored -> committed.set(true));
                                                         return commit.onErrorResume(error -> {
-                                                                    if (rolledBack.compareAndSet(false, true)) {
+                                                                    if (replaced.get()
+                                                                            && rolledBack.compareAndSet(false, true)) {
                                                                         return contentStore
                                                                                 .restoreBackup(target, rollbackCopy)
                                                                                 .onErrorResume(restoreError -> {
+                                                                                    preserveRollbackCopy.set(true);
                                                                                     log.error(
-                                                                                            "Failed to roll back attachment during restore",
+                                                                                            "Failed to roll back attachment {} during restore; preserving rollback copy {}",
+                                                                                            target,
+                                                                                            rollbackCopy,
                                                                                             restoreError);
                                                                                     return Mono.empty();
                                                                                 })
@@ -195,16 +239,22 @@ public class AttachmentRestoreService {
                                                                         contentStore
                                                                                 .restoreBackup(target, rollbackCopy)
                                                                                 .onErrorResume(restoreError -> {
+                                                                                    preserveRollbackCopy.set(true);
                                                                                     log.error(
-                                                                                            "Failed to roll back cancelled restore",
+                                                                                            "Failed to roll back cancelled restore for {}; preserving rollback copy {}",
+                                                                                            target,
+                                                                                            rollbackCopy,
                                                                                             restoreError);
                                                                                     return Mono.empty();
                                                                                 })
-                                                                                .doFinally(ignored ->
+                                                                                .doFinally(ignored -> {
+                                                                                    if (!preserveRollbackCopy.get()) {
                                                                                         contentStore.deleteQuietly(
-                                                                                                rollbackCopy))
+                                                                                                rollbackCopy);
+                                                                                    }
+                                                                                })
                                                                                 .subscribe();
-                                                                    } else {
+                                                                    } else if (!preserveRollbackCopy.get()) {
                                                                         contentStore.deleteQuietly(rollbackCopy);
                                                                     }
                                                                 });
@@ -219,7 +269,16 @@ public class AttachmentRestoreService {
                                                     error.getMessage());
                                             return Mono.empty();
                                         })))
-                                .then(Mono.defer(() -> recordStore.markRestored(recordName, Instant.now())))
+                                .then(Mono.defer(() -> recordStore
+                                        .markRestored(recordName, Instant.now())
+                                        .onErrorResume(error -> {
+                                            log.warn(
+                                                    "Attachment {} was restored from recycle bin but record {} could not be updated; startup reconciliation will sync it: {}",
+                                                    attachmentName,
+                                                    recordName,
+                                                    error.getMessage());
+                                            return Mono.empty();
+                                        })))
                                 .doOnSuccess(ignored -> jobService.invalidateLibraryCoverageCache())
                                 .thenReturn(ItemOutcome.succeeded(backupSize))))
                 .onErrorResume(error -> {

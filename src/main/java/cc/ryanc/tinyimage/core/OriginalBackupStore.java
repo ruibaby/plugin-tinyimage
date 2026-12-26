@@ -13,6 +13,10 @@ public interface OriginalBackupStore {
 
     Mono<StoredBackup> save(String recordName, Path originalFile);
 
+    default Mono<StoredBackup> inspectForRecord(String recordName) {
+        return Mono.empty();
+    }
+
     Mono<Path> resolveReadableBackup(String backupFileName);
 
     Mono<Boolean> exists(@Nullable String backupFileName);
@@ -21,5 +25,9 @@ public interface OriginalBackupStore {
 
     Mono<Void> deleteAll();
 
-    record StoredBackup(String fileName, long size, Instant createdAt) {}
+    record StoredBackup(String fileName, long size, Instant createdAt, boolean newlyCreated) {
+        public StoredBackup(String fileName, long size, Instant createdAt) {
+            this(fileName, size, createdAt, true);
+        }
+    }
 }

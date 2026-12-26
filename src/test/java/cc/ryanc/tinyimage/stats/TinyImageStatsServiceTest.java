@@ -2,6 +2,8 @@ package cc.ryanc.tinyimage.stats;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
@@ -85,6 +87,10 @@ class TinyImageStatsServiceTest {
                 "b", "image/jpeg", CompressionStatus.COMPRESSED, 2000L, 1200L, 800L, 80, month, now.minusSeconds(10));
         recB.getSpec().setBackupFileName("b.orig");
         recB.getSpec().setBackupSize(2000L);
+        var recInvalid = new CompressionRecord();
+        var invalidMeta = new Metadata();
+        invalidMeta.setName("invalid");
+        recInvalid.setMetadata(invalidMeta);
         var records = List.of(
                 recA,
                 recB,
@@ -92,8 +98,12 @@ class TinyImageStatsServiceTest {
                 record("d", "image/png", CompressionStatus.FAILED, null, null, null, null, null, now.minusSeconds(30)),
                 record("g", "image/png", CompressionStatus.RESTORED, 500L, null, 0L, null, null, now.minusSeconds(40)),
                 record("e", "image/webp", CompressionStatus.RUNNING, null, null, null, null, null, null),
-                record("f", "image/webp", CompressionStatus.QUEUED, null, null, null, null, null, null));
+                record("f", "image/webp", CompressionStatus.QUEUED, null, null, null, null, null, null),
+                recInvalid);
+        when(recordStore.mutationVersion()).thenReturn(1L);
         when(recordStore.listAll()).thenReturn(Flux.fromIterable(records));
+        when(recordStore.listPage(null, null, null, 1, 3))
+                .thenReturn(Mono.just(new ListResult<>(1, 3, 7, List.of(recA, recB, records.get(2)))));
 
         var stats = service.getStats(3).block();
 
@@ -128,11 +138,17 @@ class TinyImageStatsServiceTest {
         assertThat(stats.records()).hasSize(3);
         assertThat(stats.records().get(0).attachmentName()).isEqualTo("a");
 
-        // Live quota tracker updates immediately (e.g. from testConnection)
+        // Live quota tracker updates immediately while reusing cached record aggregate (no extra listAll)
         quotaTracker.record("tinypng", 15, month);
         var refreshed = service.getStats(0).block();
         assertThat(refreshed.monthUsageCount()).isEqualTo(15);
         assertThat(refreshed.records()).isEmpty();
+        verify(recordStore, times(1)).listAll();
+
+        // Mutation version change invalidates cached aggregate
+        when(recordStore.mutationVersion()).thenReturn(2L);
+        service.getStats(0).block();
+        verify(recordStore, times(2)).listAll();
     }
 
     @Test
@@ -170,6 +186,8 @@ class TinyImageStatsServiceTest {
         when(jobService.computeLibraryCoverage(settings, null))
                 .thenReturn(Mono.just(new CompressionJobService.LibraryCoverage(0, 0, 0)));
         when(recordStore.listAll()).thenReturn(Flux.empty());
+        when(recordStore.listPage(null, null, null, 1, 20))
+                .thenReturn(Mono.just(new ListResult<>(1, 20, 0, List.of())));
 
         var stats = service.getStats(null).block();
 

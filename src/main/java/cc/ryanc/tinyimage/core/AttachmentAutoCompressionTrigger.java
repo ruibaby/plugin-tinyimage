@@ -115,20 +115,41 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         if (!StringUtils.hasText(name)) {
             return;
         }
-        var cleanup = recordStore
-                .listByAttachmentName(name)
-                .flatMap(record -> {
-                    var backupFile =
-                            record.getSpec() == null ? null : record.getSpec().getBackupFileName();
-                    return originalBackupStore.delete(backupFile).onErrorResume(ignored -> Mono.empty());
+        var cleanup = Mono.defer(() -> {
+                    boolean acquired = jobService.tryAcquireAttachment(name);
+                    if (!acquired) {
+                        return Mono.error(new IllegalStateException("Attachment " + name + " is currently in flight"));
+                    }
+                    return deleteRecordsAndBackups(name).doFinally(signal -> jobService.releaseAttachment(name));
                 })
-                .then(recordStore.deleteByAttachmentName(name));
+                .retryWhen(reactor.util.retry.Retry.fixedDelay(5, Duration.ofMillis(150))
+                        .filter(IllegalStateException.class::isInstance))
+                .onErrorResume(
+                        error -> error instanceof IllegalStateException
+                                || reactor.core.Exceptions.isRetryExhausted(error),
+                        error -> {
+                            log.debug(
+                                    "Proceeding with best-effort cleanup for deleted attachment {} after waiting for in-flight lock",
+                                    name);
+                            return deleteRecordsAndBackups(name);
+                        });
         trackSubscription(
                 cleanup,
                 error -> log.warn(
                         "Failed to clean up compression records for deleted attachment {}: {}",
                         name,
                         error.getMessage()));
+    }
+
+    private Mono<Void> deleteRecordsAndBackups(String attachmentName) {
+        return recordStore
+                .listByAttachmentName(attachmentName)
+                .flatMap(record -> {
+                    var backupFile =
+                            record.getSpec() == null ? null : record.getSpec().getBackupFileName();
+                    return originalBackupStore.delete(backupFile).onErrorResume(ignored -> Mono.empty());
+                })
+                .then(recordStore.deleteByAttachmentName(attachmentName));
     }
 
     @Override

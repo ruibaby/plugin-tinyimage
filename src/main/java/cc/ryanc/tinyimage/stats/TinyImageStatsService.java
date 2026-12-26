@@ -9,6 +9,7 @@ import cc.ryanc.tinyimage.provider.CompressionProvider;
 import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.ProviderHealth;
 import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -17,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
@@ -36,6 +38,8 @@ public class TinyImageStatsService {
 
     private static final int MAX_PAGE_SIZE = 100;
 
+    private static final Duration AGGREGATE_CACHE_TTL = Duration.ofSeconds(5);
+
     private final CompressionJobService jobService;
 
     private final CompressionProviderRegistry providerRegistry;
@@ -44,25 +48,56 @@ public class TinyImageStatsService {
 
     private final ProviderQuotaTracker quotaTracker;
 
+    private final AtomicReference<CachedAggregate> aggregateCache = new AtomicReference<>();
+
     public Mono<TinyImageStats> getStats(@Nullable Integer requestedLimit) {
         int limit =
                 requestedLimit == null ? DEFAULT_RECORD_LIMIT : Math.max(0, Math.min(requestedLimit, MAX_RECORD_LIMIT));
         return jobService.resolveConfiguration().flatMap(resolution -> {
+            var settings = resolution.settings();
             var provider = resolution.provider();
+            var providerId = provider == null ? settings.getProvider() : provider.id();
+            var currentMonth = YearMonth.now(ZoneOffset.UTC).toString();
             var quotaLimitMono = provider == null
                     ? Mono.just(Optional.<Integer>empty())
                     : provider.monthlyQuotaLimit().map(Optional::of).defaultIfEmpty(Optional.empty());
-            var coverageMono = jobService.computeLibraryCoverage(resolution.settings(), provider);
-            var recordsMono = recordStore.listAll().collectList();
-            return Mono.zip(quotaLimitMono, coverageMono, recordsMono)
+            var coverageMono = jobService.computeLibraryCoverage(settings, provider);
+            var aggregateMono = loadAggregate(providerId, currentMonth);
+            var recentRecordsMono = limit <= 0
+                    ? Mono.just(List.<CompressionRecordView>of())
+                    : recordStore
+                            .listPage(null, null, null, 1, limit)
+                            .map(page ->
+                                    page.getItems().stream().map(this::toView).toList())
+                            .defaultIfEmpty(List.of());
+            return Mono.zip(quotaLimitMono, coverageMono, aggregateMono, recentRecordsMono)
                     .map(tuple -> buildStats(
-                            resolution.settings(),
+                            settings,
                             provider,
                             resolution.health(),
                             tuple.getT1().orElse(null),
                             tuple.getT2(),
                             tuple.getT3(),
-                            limit));
+                            tuple.getT4(),
+                            providerId,
+                            currentMonth));
+        });
+    }
+
+    private Mono<RecordAggregate> loadAggregate(String providerId, String currentMonth) {
+        long version = recordStore.mutationVersion();
+        var cached = aggregateCache.get();
+        if (cached != null
+                && cached.mutationVersion() == version
+                && cached.providerId().equals(providerId)
+                && cached.usageMonth().equals(currentMonth)
+                && Duration.between(cached.computedAt(), Instant.now()).compareTo(AGGREGATE_CACHE_TTL) < 0) {
+            return Mono.just(cached.aggregate());
+        }
+        return recordStore.listAll().collectList().map(records -> {
+            var aggregate = aggregateRecords(records, providerId, currentMonth);
+            aggregateCache.set(new CachedAggregate(version, providerId, currentMonth, aggregate, Instant.now()));
+            return aggregate;
         });
     }
 
@@ -96,14 +131,7 @@ public class TinyImageStatsService {
                         result.getItems().stream().map(this::toView).toList()));
     }
 
-    private TinyImageStats buildStats(
-            TinyImageSettings settings,
-            @Nullable CompressionProvider provider,
-            ProviderHealth health,
-            @Nullable Integer monthlyQuotaLimit,
-            CompressionJobService.LibraryCoverage coverage,
-            List<CompressionRecord> records,
-            int limit) {
+    private RecordAggregate aggregateRecords(List<CompressionRecord> records, String providerId, String currentMonth) {
         long compressedCount = 0;
         long skippedCount = 0;
         long failedCount = 0;
@@ -114,8 +142,6 @@ public class TinyImageStatsService {
         long backupTotalBytes = 0;
         long savedBytes = 0;
         long compressedOriginalBytes = 0;
-        var currentMonth = YearMonth.now(ZoneOffset.UTC).toString();
-        var providerId = provider == null ? settings.getProvider() : provider.id();
         var formatTotals = new LinkedHashMap<String, FormatAccumulator>();
 
         Instant latestUsageTimestamp = null;
@@ -164,9 +190,8 @@ public class TinyImageStatsService {
             }
         }
 
-        long monthUsageCount =
-                resolveMonthUsageCount(providerId, currentMonth, latestRecordUsageCount, latestUsageTimestamp);
         long processingCount = queuedCount + runningCount;
+        long totalOperations = compressedCount + skippedCount + failedCount + restoredCount + processingCount;
         var averageSavedPercent =
                 compressedOriginalBytes > 0 ? roundPercent(savedBytes * 100.0 / compressedOriginalBytes) : 0.0;
         var formatBreakdown = formatTotals.entrySet().stream()
@@ -179,18 +204,38 @@ public class TinyImageStatsService {
                 .sorted(Comparator.comparingLong(TinyImageStats.FormatBreakdown::savedBytes)
                         .reversed())
                 .toList();
-        var views = limit <= 0
-                ? List.<CompressionRecordView>of()
-                : records.stream()
-                        .map(this::toView)
-                        .sorted(Comparator.comparing(
-                                        CompressionRecordView::finishedAt,
-                                        Comparator.nullsLast(Comparator.reverseOrder()))
-                                .thenComparing(
-                                        CompressionRecordView::queuedAt,
-                                        Comparator.nullsLast(Comparator.reverseOrder())))
-                        .limit(limit)
-                        .toList();
+
+        return new RecordAggregate(
+                totalOperations,
+                compressedCount,
+                skippedCount,
+                failedCount,
+                restoredCount,
+                processingCount,
+                queuedCount,
+                runningCount,
+                backupCount,
+                backupTotalBytes,
+                savedBytes,
+                compressedOriginalBytes,
+                averageSavedPercent,
+                formatBreakdown,
+                latestRecordUsageCount,
+                latestUsageTimestamp);
+    }
+
+    private TinyImageStats buildStats(
+            TinyImageSettings settings,
+            @Nullable CompressionProvider provider,
+            ProviderHealth health,
+            @Nullable Integer monthlyQuotaLimit,
+            CompressionJobService.LibraryCoverage coverage,
+            RecordAggregate aggregate,
+            List<CompressionRecordView> views,
+            String providerId,
+            String currentMonth) {
+        long monthUsageCount = resolveMonthUsageCount(
+                providerId, currentMonth, aggregate.latestRecordUsageCount(), aggregate.latestUsageTimestamp());
 
         var providerName = provider == null ? settings.getProvider() : provider.displayName();
         var supportedMediaTypes = provider == null
@@ -226,23 +271,23 @@ public class TinyImageStatsService {
                 settings.getMaxHeight(),
                 settings.getPreserveMetadata() == null ? List.of() : settings.getPreserveMetadata(),
                 supportedMediaTypes,
-                records.size(),
-                compressedCount,
-                skippedCount,
-                failedCount,
-                restoredCount,
-                processingCount,
-                queuedCount,
-                runningCount,
-                backupCount,
-                backupTotalBytes,
+                aggregate.totalOperations(),
+                aggregate.compressedCount(),
+                aggregate.skippedCount(),
+                aggregate.failedCount(),
+                aggregate.restoredCount(),
+                aggregate.processingCount(),
+                aggregate.queuedCount(),
+                aggregate.runningCount(),
+                aggregate.backupCount(),
+                aggregate.backupTotalBytes(),
                 coverage.eligibleCount(),
                 coverage.optimizedCount(),
                 coverage.unprocessedCount(),
-                savedBytes,
-                compressedOriginalBytes,
-                averageSavedPercent,
-                formatBreakdown,
+                aggregate.savedBytes(),
+                aggregate.compressedOriginalBytes(),
+                aggregate.averageSavedPercent(),
+                aggregate.formatBreakdown(),
                 monthUsageCount,
                 monthlyQuotaLimit,
                 currentMonth,
@@ -319,4 +364,29 @@ public class TinyImageStatsService {
         long originalBytes;
         long savedBytes;
     }
+
+    private record RecordAggregate(
+            long totalOperations,
+            long compressedCount,
+            long skippedCount,
+            long failedCount,
+            long restoredCount,
+            long processingCount,
+            long queuedCount,
+            long runningCount,
+            long backupCount,
+            long backupTotalBytes,
+            long savedBytes,
+            long compressedOriginalBytes,
+            double averageSavedPercent,
+            List<TinyImageStats.FormatBreakdown> formatBreakdown,
+            @Nullable Integer latestRecordUsageCount,
+            @Nullable Instant latestUsageTimestamp) {}
+
+    private record CachedAggregate(
+            long mutationVersion,
+            String providerId,
+            String usageMonth,
+            RecordAggregate aggregate,
+            Instant computedAt) {}
 }

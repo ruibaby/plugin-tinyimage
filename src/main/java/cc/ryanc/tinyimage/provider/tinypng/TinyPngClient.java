@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +34,7 @@ import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.netty.http.client.HttpClient;
@@ -132,7 +134,14 @@ public class TinyPngClient {
                                 error));
     }
 
+    public static final long DEFAULT_MAX_DOWNLOAD_BYTES = 500L * 1024 * 1024;
+
     public Mono<Path> download(URI location, String apiKey, long expectedSize) {
+        return download(location, apiKey, expectedSize, DEFAULT_MAX_DOWNLOAD_BYTES);
+    }
+
+    public Mono<Path> download(URI location, String apiKey, long expectedSize, long maxBytes) {
+        long effectiveMaxBytes = resolveMaxBytes(expectedSize, maxBytes);
         return Mono.defer(() -> {
                     URI target;
                     try {
@@ -150,7 +159,22 @@ public class TinyPngClient {
                                             .defaultIfEmpty("")
                                             .flatMap(body -> Mono.error(mapHttpError(response.statusCode(), body)));
                                 }
-                                return writeResponseToTempFile(response.bodyToFlux(DataBuffer.class), expectedSize);
+                                var contentLength = response.headers().contentLength();
+                                if (contentLength.isPresent()) {
+                                    long declared = contentLength.getAsLong();
+                                    if (declared > effectiveMaxBytes) {
+                                        return response.releaseBody().then(Mono.error(responseTooLargeException()));
+                                    }
+                                    if (expectedSize > 0 && declared != expectedSize) {
+                                        return response.releaseBody()
+                                                .then(Mono.error(new CompressionException(
+                                                        CompressionErrorCodes.UPSTREAM_UNAVAILABLE,
+                                                        CompressionException.ErrorScope.JOB,
+                                                        "TinyPNG 响应声明的文件大小与预期不一致")));
+                                    }
+                                }
+                                return writeResponseToTempFile(
+                                        response.bodyToFlux(DataBuffer.class), expectedSize, effectiveMaxBytes);
                             });
                 })
                 .onErrorMap(
@@ -164,6 +188,12 @@ public class TinyPngClient {
 
     public Mono<TransformResponse> transformAndDownload(
             URI location, String apiKey, @Nullable ResizeSpec resize, List<String> preserve) {
+        return transformAndDownload(location, apiKey, resize, preserve, DEFAULT_MAX_DOWNLOAD_BYTES);
+    }
+
+    public Mono<TransformResponse> transformAndDownload(
+            URI location, String apiKey, @Nullable ResizeSpec resize, List<String> preserve, long maxBytes) {
+        long effectiveMaxBytes = resolveMaxBytes(-1L, maxBytes);
         return Mono.defer(() -> {
                     URI target;
                     String payload;
@@ -187,6 +217,10 @@ public class TinyPngClient {
                                             .defaultIfEmpty("")
                                             .flatMap(body -> Mono.error(mapHttpError(response.statusCode(), body)));
                                 }
+                                var contentLength = response.headers().contentLength();
+                                if (contentLength.isPresent() && contentLength.getAsLong() > effectiveMaxBytes) {
+                                    return response.releaseBody().then(Mono.error(responseTooLargeException()));
+                                }
                                 var headers = response.headers().asHttpHeaders();
                                 var usageCount = parsePositiveInt(headers.getFirst("Compression-Count"));
                                 var width = parsePositiveInt(headers.getFirst("Image-Width"));
@@ -195,7 +229,11 @@ public class TinyPngClient {
                                 var outputType = contentType == null
                                         ? null
                                         : contentType.getType() + "/" + contentType.getSubtype();
-                                return writeResponseToTempFile(response.bodyToFlux(DataBuffer.class), -1L)
+                                long declaredSize = contentLength.isPresent() && contentLength.getAsLong() > 0
+                                        ? contentLength.getAsLong()
+                                        : -1L;
+                                return writeResponseToTempFile(
+                                                response.bodyToFlux(DataBuffer.class), declaredSize, effectiveMaxBytes)
                                         .flatMap(file -> Mono.fromCallable(() -> {
                                                     long actualSize = Files.size(file);
                                                     return new TransformResponse(
@@ -302,24 +340,36 @@ public class TinyPngClient {
         }
     }
 
-    private Mono<Path> writeResponseToTempFile(org.reactivestreams.Publisher<DataBuffer> body, long expectedSize) {
+    private Mono<Path> writeResponseToTempFile(Flux<DataBuffer> body, long expectedSize, long maxBytes) {
         return Mono.fromCallable(() -> Files.createTempFile("tinyimage-", ".tmp"))
                 .subscribeOn(Schedulers.boundedElastic())
-                .flatMap(tempFile -> DataBufferUtils.write(
-                                body,
-                                tempFile,
-                                StandardOpenOption.CREATE,
-                                StandardOpenOption.TRUNCATE_EXISTING,
-                                StandardOpenOption.WRITE)
-                        .then(Mono.fromCallable(() -> verifyDownloadedFile(tempFile, expectedSize))
-                                .subscribeOn(Schedulers.boundedElastic()))
-                        .onErrorResume(error -> Mono.fromRunnable(() -> deleteQuietly(tempFile))
-                                .subscribeOn(Schedulers.boundedElastic())
-                                .then(Mono.error(mapFileError(error))))
-                        .doOnCancel(() -> deleteQuietly(tempFile)));
+                .flatMap(tempFile -> {
+                    var writtenBytes = new AtomicLong(0);
+                    Flux<DataBuffer> boundedBody = body.handle((buffer, sink) -> {
+                        int readable = buffer.readableByteCount();
+                        if (writtenBytes.addAndGet(readable) > maxBytes) {
+                            DataBufferUtils.release(buffer);
+                            sink.error(responseTooLargeException());
+                            return;
+                        }
+                        sink.next(buffer);
+                    });
+                    return DataBufferUtils.write(
+                                    boundedBody,
+                                    tempFile,
+                                    StandardOpenOption.CREATE,
+                                    StandardOpenOption.TRUNCATE_EXISTING,
+                                    StandardOpenOption.WRITE)
+                            .then(Mono.fromCallable(() -> verifyDownloadedFile(tempFile, expectedSize, maxBytes))
+                                    .subscribeOn(Schedulers.boundedElastic()))
+                            .onErrorResume(error -> Mono.fromRunnable(() -> deleteQuietly(tempFile))
+                                    .subscribeOn(Schedulers.boundedElastic())
+                                    .then(Mono.error(mapFileError(error))))
+                            .doOnCancel(() -> deleteQuietly(tempFile));
+                });
     }
 
-    private Path verifyDownloadedFile(Path tempFile, long expectedSize) throws IOException {
+    private Path verifyDownloadedFile(Path tempFile, long expectedSize, long maxBytes) throws IOException {
         long actualSize = Files.size(tempFile);
         if (actualSize <= 0) {
             deleteQuietly(tempFile);
@@ -327,6 +377,10 @@ public class TinyPngClient {
                     CompressionErrorCodes.UPSTREAM_UNAVAILABLE,
                     CompressionException.ErrorScope.JOB,
                     "TinyPNG 返回了空的压缩文件");
+        }
+        if (actualSize > maxBytes) {
+            deleteQuietly(tempFile);
+            throw responseTooLargeException();
         }
         if (expectedSize > 0 && actualSize != expectedSize) {
             deleteQuietly(tempFile);
@@ -336,6 +390,21 @@ public class TinyPngClient {
                     "TinyPNG 下载的压缩结果大小不一致");
         }
         return tempFile;
+    }
+
+    private static long resolveMaxBytes(long expectedSize, long maxBytes) {
+        long cap = maxBytes > 0 ? Math.min(maxBytes, DEFAULT_MAX_DOWNLOAD_BYTES) : DEFAULT_MAX_DOWNLOAD_BYTES;
+        if (expectedSize > 0) {
+            return Math.min(cap, expectedSize);
+        }
+        return cap;
+    }
+
+    private static CompressionException responseTooLargeException() {
+        return new CompressionException(
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE,
+                CompressionException.ErrorScope.JOB,
+                "TinyPNG 返回的压缩文件超出大小上限");
     }
 
     private CompressionException mapFileError(Throwable error) {

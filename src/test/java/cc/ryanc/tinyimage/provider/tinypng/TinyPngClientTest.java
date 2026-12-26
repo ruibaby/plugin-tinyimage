@@ -244,6 +244,12 @@ class TinyPngClientTest {
                 () -> client.download(baseUri.resolve("/output/abc"), API_KEY, 7)
                         .block(),
                 CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
+
+        downloadResponse.set(StubResponse.raw(200, new byte[128]));
+        assertCompressionError(
+                () -> client.transformAndDownload(baseUri.resolve("/output/abc"), API_KEY, null, List.of(), 32L)
+                        .block(),
+                CompressionErrorCodes.UPSTREAM_UNAVAILABLE);
     }
 
     @Test

@@ -86,8 +86,14 @@ public class AttachmentCompressionService {
         var attachmentName = attachment.getMetadata().getName();
         var status = AttachmentMetadata.normalizeStatus(AttachmentMetadata.status(attachment));
         if (AttachmentMetadata.STATUS_COMPRESSED.equals(status)) {
-            return recordStore
-                    .markCompressedFromAttachment(recordName, providerId, attachment)
+            return originalBackupStore
+                    .inspectForRecord(recordName)
+                    .map(java.util.Optional::of)
+                    .defaultIfEmpty(java.util.Optional.empty())
+                    .flatMap(existingBackup -> existingBackup.isPresent()
+                            ? recordStore.markCompressedFromAttachment(
+                                    recordName, providerId, attachment, existingBackup.get())
+                            : recordStore.markCompressedFromAttachment(recordName, providerId, attachment))
                     .then();
         }
         if (AttachmentMetadata.STATUS_SKIPPED.equals(status)) {
@@ -125,26 +131,46 @@ public class AttachmentCompressionService {
                 : attachment.getSpec().getDisplayName();
         return contentStore
                 .resolveReadableFile(attachment)
-                .flatMap(sourceFile -> readFileSize(sourceFile).flatMap(originalSize -> {
-                    validateOriginalSize(provider, originalSize);
-                    var request = new CompressionRequest(
-                            attachmentName,
-                            fileName == null ? attachmentName : fileName,
-                            normalizedMediaType,
-                            sourceFile,
-                            originalSize,
-                            options == null ? CompressionOptions.defaults() : options);
-                    return provider.compress(request)
-                            .flatMap(result -> handleResult(
-                                    recordName,
+                .flatMap(sourceFile -> recoverPreExistingBackupIfNeeded(recordName, sourceFile)
+                        .then(Mono.defer(() -> readFileSize(sourceFile)))
+                        .flatMap(originalSize -> {
+                            validateOriginalSize(provider, originalSize);
+                            var request = new CompressionRequest(
                                     attachmentName,
-                                    providerId,
+                                    fileName == null ? attachmentName : fileName,
+                                    normalizedMediaType,
                                     sourceFile,
                                     originalSize,
-                                    result,
-                                    backupOriginal,
-                                    startedAt));
-                }));
+                                    options == null ? CompressionOptions.defaults() : options);
+                            return provider.compress(request)
+                                    .flatMap(result -> handleResult(
+                                            recordName,
+                                            attachmentName,
+                                            providerId,
+                                            sourceFile,
+                                            originalSize,
+                                            result,
+                                            backupOriginal,
+                                            startedAt));
+                        }));
+    }
+
+    private Mono<Void> recoverPreExistingBackupIfNeeded(String recordName, Path sourceFile) {
+        return originalBackupStore
+                .inspectForRecord(recordName)
+                .flatMap(existing -> {
+                    log.warn(
+                            "Found pre-existing recycle bin backup {} for uncommitted record {}; restoring original file before retrying compression",
+                            existing.fileName(),
+                            recordName);
+                    return originalBackupStore
+                            .resolveReadableBackup(existing.fileName())
+                            .flatMap(backupPath -> contentStore.replaceFile(sourceFile, backupPath))
+                            .then(Mono.defer(() -> contentStore
+                                    .invalidateDerivedAssets(sourceFile)
+                                    .onErrorResume(ignored -> Mono.empty())));
+                })
+                .then();
     }
 
     private Mono<Void> handleResult(
@@ -234,6 +260,7 @@ public class AttachmentCompressionService {
                                 var replaced = new AtomicBoolean(false);
                                 var committed = new AtomicBoolean(false);
                                 var rolledBack = new AtomicBoolean(false);
+                                var preserveTempBackup = new AtomicBoolean(false);
                                 var commit = contentStore
                                         .replaceFile(sourceFile, result.compressedFile())
                                         .doOnSuccess(ignored -> replaced.set(true))
@@ -248,7 +275,12 @@ public class AttachmentCompressionService {
                                         .doOnSuccess(ignored -> committed.set(true));
                                 return commit.onErrorResume(error -> {
                                             if (rolledBack.compareAndSet(false, true)) {
-                                                return rollbackCompression(sourceFile, backup, storedBackup)
+                                                return rollbackCompression(
+                                                                sourceFile,
+                                                                backup,
+                                                                storedBackup,
+                                                                replaced.get(),
+                                                                preserveTempBackup)
                                                         .then(Mono.error(error));
                                             }
                                             return Mono.error(error);
@@ -265,10 +297,19 @@ public class AttachmentCompressionService {
                                                 log.warn(
                                                         "Compression for {} was cancelled after replacing file; rolling back",
                                                         attachmentName);
-                                                rollbackCompression(sourceFile, backup, storedBackup)
-                                                        .doFinally(ignored -> contentStore.deleteQuietly(backup))
+                                                rollbackCompression(
+                                                                sourceFile,
+                                                                backup,
+                                                                storedBackup,
+                                                                true,
+                                                                preserveTempBackup)
+                                                        .doFinally(ignored -> {
+                                                            if (!preserveTempBackup.get()) {
+                                                                contentStore.deleteQuietly(backup);
+                                                            }
+                                                        })
                                                         .subscribe();
-                                            } else {
+                                            } else if (!preserveTempBackup.get()) {
                                                 contentStore.deleteQuietly(backup);
                                             }
                                         });
@@ -310,16 +351,40 @@ public class AttachmentCompressionService {
     }
 
     private Mono<Void> rollbackCompression(
-            Path sourceFile, Path backup, OriginalBackupStore.@Nullable StoredBackup storedBackup) {
-        return contentStore
-                .restoreBackup(sourceFile, backup)
-                .onErrorResume(restoreError -> {
-                    log.error("Failed to roll back attachment file after compression failure", restoreError);
-                    return Mono.empty();
+            Path sourceFile,
+            Path backup,
+            OriginalBackupStore.@Nullable StoredBackup storedBackup,
+            boolean fileWasReplaced,
+            AtomicBoolean preserveTempBackup) {
+        Mono<Boolean> restoreStep = fileWasReplaced
+                ? contentStore
+                        .restoreBackup(sourceFile, backup)
+                        .thenReturn(true)
+                        .onErrorResume(restoreError -> {
+                            preserveTempBackup.set(true);
+                            log.error(
+                                    "Failed to roll back attachment file {} after compression failure; preserving temp backup {} and recycle bin backup {}",
+                                    sourceFile,
+                                    backup,
+                                    storedBackup == null ? "none" : storedBackup.fileName(),
+                                    restoreError);
+                            return Mono.just(false);
+                        })
+                : Mono.just(true);
+        return restoreStep
+                .flatMap(restored -> {
+                    if (!restored || storedBackup == null || !storedBackup.newlyCreated()) {
+                        return Mono.empty();
+                    }
+                    return originalBackupStore.delete(storedBackup.fileName()).onErrorResume(deleteError -> {
+                        log.warn(
+                                "Failed to delete newly created backup {} after rollback: {}",
+                                storedBackup.fileName(),
+                                deleteError.getMessage());
+                        return Mono.empty();
+                    });
                 })
-                .then(Mono.defer(() -> storedBackup == null
-                        ? Mono.empty()
-                        : originalBackupStore.delete(storedBackup.fileName()).onErrorResume(ignored -> Mono.empty())));
+                .then();
     }
 
     private Mono<Void> verifyUnchanged(Path sourceFile, long expectedSize) {

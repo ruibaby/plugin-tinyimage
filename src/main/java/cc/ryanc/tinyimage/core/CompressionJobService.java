@@ -471,7 +471,7 @@ public class CompressionJobService {
         }
         var configured = settings.normalizedMediaTypes();
         if (configured.isEmpty()) {
-            return supported;
+            return Set.of();
         }
         var effective = new LinkedHashSet<String>();
         for (var type : configured) {
@@ -555,9 +555,20 @@ public class CompressionJobService {
                                 var backupFile = record.getSpec() == null
                                         ? null
                                         : record.getSpec().getBackupFileName();
+                                var attachmentName = record.getSpec() == null
+                                        ? null
+                                        : record.getSpec().getAttachmentName();
                                 if (!StringUtils.hasText(recordName) || !StringUtils.hasText(backupFile)) {
                                     return Mono.empty();
                                 }
+                                boolean acquired = false;
+                                if (StringUtils.hasText(attachmentName)) {
+                                    if (!tryAcquireAttachment(attachmentName)) {
+                                        return Mono.empty();
+                                    }
+                                    acquired = true;
+                                }
+                                final boolean releaseLock = acquired;
                                 return originalBackupStore
                                         .delete(backupFile)
                                         .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
@@ -568,6 +579,11 @@ public class CompressionJobService {
                                                     recordName,
                                                     error.getMessage());
                                             return Mono.empty();
+                                        })
+                                        .doFinally(signal -> {
+                                            if (releaseLock) {
+                                                releaseAttachment(attachmentName);
+                                            }
                                         });
                             },
                             BATCH_ENQUEUE_CONCURRENCY)
@@ -610,13 +626,34 @@ public class CompressionJobService {
                                     .exists(backupFile)
                                     .filter(exists -> !exists)
                                     .flatMap(ignored -> {
-                                        log.info(
-                                                "Clearing stale recycle bin metadata on record {} because backup file is missing",
-                                                recordName);
-                                        return recordStore
-                                                .clearBackup(recordName)
-                                                .onErrorResume(error -> Mono.empty())
-                                                .then();
+                                        var attachmentName = record.getSpec() == null
+                                                ? null
+                                                : record.getSpec().getAttachmentName();
+                                        Mono<Boolean> restoredCheck = StringUtils.hasText(attachmentName)
+                                                ? client.fetch(Attachment.class, attachmentName)
+                                                        .map(AttachmentMetadata::isRestored)
+                                                        .defaultIfEmpty(false)
+                                                        .onErrorReturn(false)
+                                                : Mono.just(false);
+                                        return restoredCheck.flatMap(isRestored -> {
+                                            if (isRestored) {
+                                                log.info(
+                                                        "Reconciling record {} to RESTORED because attachment {} is already restored and backup file is gone",
+                                                        recordName,
+                                                        attachmentName);
+                                                return recordStore
+                                                        .markRestored(recordName, Instant.now())
+                                                        .onErrorResume(error -> Mono.empty())
+                                                        .then();
+                                            }
+                                            log.info(
+                                                    "Clearing stale recycle bin metadata on record {} because backup file is missing",
+                                                    recordName);
+                                            return recordStore
+                                                    .clearBackup(recordName)
+                                                    .onErrorResume(error -> Mono.empty())
+                                                    .then();
+                                        });
                                     });
                         },
                         BATCH_ENQUEUE_CONCURRENCY)

@@ -1,7 +1,9 @@
 package cc.ryanc.tinyimage.provider.tinypng;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -9,11 +11,19 @@ import static org.mockito.Mockito.when;
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
 import cc.ryanc.tinyimage.config.SecretValueReader;
 import cc.ryanc.tinyimage.config.TinyImageSettingsService;
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
 import cc.ryanc.tinyimage.provider.CompressionOptions;
+import cc.ryanc.tinyimage.provider.CompressionRequest;
 import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
 
 class TinyPngCompressionProviderTest {
@@ -90,5 +100,51 @@ class TinyPngCompressionProviderTest {
                 .containsExactly("copyright", "creation");
         assertThat(TinyPngCompressionProvider.buildPreserveFields(options, "image/jpeg"))
                 .containsExactly("copyright", "creation", "location");
+    }
+
+    @Test
+    void rejectsTransformResultWhenContentTypeOrMagicBytesMismatchAndDeletesTempFile(@TempDir Path tempDir)
+            throws IOException {
+        var tinyPngSettings = new TinyPngSettings();
+        tinyPngSettings.setApiKeySecretName("tinypng-secret");
+        when(settingsService.getProviderSettings(eq("tinypng"), eq(TinyPngSettings.class), any()))
+                .thenReturn(Mono.just(tinyPngSettings));
+        when(secretReader.read("tinypng-secret", "apiKey"))
+                .thenReturn(Mono.just(new SecretValueReader.SecretLookup("live-key", ConfigurationStatus.READY)));
+
+        var source = tempDir.resolve("src.png");
+        Files.write(source, new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4});
+        var location = URI.create("https://api.tinify.com/output/xyz");
+        when(client.upload(source, "image/png", "live-key"))
+                .thenReturn(Mono.just(new TinyPngClient.UploadResponse(
+                        1000L, "image/png", 500L, "image/png", 2000, 1000, location, 1)));
+
+        // Case 1: Content-Type mismatch
+        var wrongTypeFile = Files.createTempFile(tempDir, "wrong-type-", ".tmp");
+        Files.write(wrongTypeFile, new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00});
+        when(client.transformAndDownload(eq(location), eq("live-key"), any(), any(), anyLong()))
+                .thenReturn(
+                        Mono.just(new TinyPngClient.TransformResponse(wrongTypeFile, 4L, "image/jpeg", 1000, 500, 2)));
+
+        var req = new CompressionRequest(
+                "att-1", "src.png", "image/png", source, 1000L, new CompressionOptions(true, 1000, 1000, Set.of()));
+        assertThatThrownBy(() -> provider.compress(req).block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.FORMAT_CHANGED));
+        assertThat(wrongTypeFile).doesNotExist();
+
+        // Case 2: Content-Type claims PNG, but file magic bytes are JPEG
+        var wrongMagicFile = Files.createTempFile(tempDir, "wrong-magic-", ".tmp");
+        Files.write(wrongMagicFile, new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00});
+        when(client.transformAndDownload(eq(location), eq("live-key"), any(), any(), anyLong()))
+                .thenReturn(
+                        Mono.just(new TinyPngClient.TransformResponse(wrongMagicFile, 4L, "image/png", 1000, 500, 3)));
+
+        assertThatThrownBy(() -> provider.compress(req).block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.FORMAT_CHANGED));
+        assertThat(wrongMagicFile).doesNotExist();
     }
 }

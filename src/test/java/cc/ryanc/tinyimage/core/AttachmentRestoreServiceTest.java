@@ -209,6 +209,62 @@ class AttachmentRestoreServiceTest {
         verify(recordStore).clearBackup("rec-2");
     }
 
+    @Test
+    void emptyTrashSkipsBusyAttachmentsAndPreservesUnreferencedConcurrentBackups() throws IOException {
+        var orig = tempDir.resolve("orig-concurrent.png");
+        Files.writeString(orig, "original-bytes");
+        var busyBackup = originalBackupStore.saveBlocking("rec-busy", orig);
+        var freshConcurrentBackup = originalBackupStore.saveBlocking("rec-new", orig);
+
+        var busyRec = recordWithBackup(busyBackup.fileName(), busyBackup.size());
+        busyRec.getMetadata().setName("rec-busy");
+        busyRec.getSpec().setAttachmentName("att-busy");
+        when(jobService.tryAcquireAttachment("att-busy")).thenReturn(false);
+        when(recordStore.listBackups()).thenReturn(Flux.just(busyRec));
+
+        var summary = service.emptyTrash().block();
+        assertThat(summary).isNotNull();
+        assertThat(summary.deletedCount()).isEqualTo(0);
+        // Busy attachment's backup and concurrent new backup must NOT be deleted!
+        assertThat(originalBackupStore.trashRoot().resolve(busyBackup.fileName()))
+                .exists();
+        assertThat(originalBackupStore.trashRoot().resolve(freshConcurrentBackup.fileName()))
+                .exists();
+        verify(recordStore, never()).clearBackup("rec-busy");
+    }
+
+    @Test
+    void deleteBackupFailsWithoutClearingRecordWhenFileDeletionFails() throws IOException {
+        var stuckDir = originalBackupStore.trashRoot().resolve("stuck.orig");
+        Files.createDirectories(stuckDir);
+        Files.writeString(stuckDir.resolve("child"), "x");
+        when(recordStore.find(RECORD_NAME)).thenReturn(Mono.just(recordWithBackup("stuck.orig", 10L)));
+
+        var summary = service.deleteBackups(List.of(RECORD_NAME)).block();
+
+        assertThat(summary).isNotNull();
+        assertThat(summary.failed()).isEqualTo(1);
+        assertThat(summary.succeeded()).isEqualTo(0);
+        verify(recordStore, never()).clearBackup(RECORD_NAME);
+    }
+
+    @Test
+    void reportsRestoreSucceededWhenAttachmentCommittedEvenIfRecordUpdateFails() throws IOException {
+        var originalTemp = tempDir.resolve("orig.png");
+        Files.writeString(originalTemp, "original-image-content");
+        var stored = originalBackupStore.saveBlocking(RECORD_NAME, originalTemp);
+        when(recordStore.find(RECORD_NAME)).thenReturn(Mono.just(recordWithBackup(stored.fileName(), stored.size())));
+        when(recordStore.markRestored(eq(RECORD_NAME), any(Instant.class)))
+                .thenReturn(Mono.error(new IllegalStateException("record store transiently unavailable")));
+
+        var summary = service.restoreRecords(List.of(RECORD_NAME)).block();
+
+        assertThat(summary).isNotNull();
+        assertThat(summary.succeeded()).isEqualTo(1);
+        assertThat(summary.failed()).isEqualTo(0);
+        assertThat(Files.readString(liveFile)).isEqualTo("original-image-content");
+    }
+
     private static Attachment compressedAttachment() {
         var attachment = new Attachment();
         var metadata = new Metadata();

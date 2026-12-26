@@ -138,6 +138,8 @@ class AttachmentCompressionServiceTest {
         when(recordStore.requeueForRecovery(anyString())).thenReturn(Mono.just(record()));
         when(recordStore.markCompressedFromAttachment(anyString(), anyString(), any(Attachment.class)))
                 .thenReturn(Mono.just(record()));
+        when(recordStore.markCompressedFromAttachment(anyString(), anyString(), any(Attachment.class), any()))
+                .thenReturn(Mono.just(record()));
 
         service = new AttachmentCompressionService(
                 client, updateHelper, registry, recordStore, localStore, originalBackupStore);
@@ -374,16 +376,94 @@ class AttachmentCompressionServiceTest {
     }
 
     @Test
-    void skipsCompressionWhenAttachmentIsAlreadyCompressed() throws IOException {
+    void skipsCompressionWhenAttachmentIsAlreadyCompressedAndRelinksExistingBackup() throws IOException {
         var existing = copyAttachment();
         AttachmentMetadata.markCompressed(existing, PROVIDER_ID, 22, 5, Instant.now());
         when(client.fetch(Attachment.class, ATTACHMENT_NAME)).thenReturn(Mono.just(existing));
 
+        // Without existing backup on disk
         service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
-
         verify(provider, never()).compress(any());
         verify(recordStore).markCompressedFromAttachment(RECORD_NAME, PROVIDER_ID, existing);
-        assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
+
+        // With pre-existing backup on disk (e.g. crash right before markCompressed)
+        var orig = tempDir.resolve("orig-before-crash.png");
+        Files.writeString(orig, "original-image-content");
+        originalBackupStore.saveBlocking(RECORD_NAME, orig);
+
+        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+        var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
+        verify(recordStore)
+                .markCompressedFromAttachment(eq(RECORD_NAME), eq(PROVIDER_ID), eq(existing), backupCaptor.capture());
+        assertThat(backupCaptor.getValue()).isNotNull();
+        assertThat(backupCaptor.getValue().fileName()).isEqualTo(RECORD_NAME + ".orig");
+        assertThat(backupCaptor.getValue().size()).isEqualTo(22L);
+    }
+
+    @Test
+    void restoresPreExistingBackupBeforeRetryingAfterCrashWithoutOverwritingOriginal() throws IOException {
+        // Simulate a crash after replaceFile() wrote "already-compressed" but before Attachment metadata updated
+        var genuineOriginal = tempDir.resolve("genuine.png");
+        Files.writeString(genuineOriginal, "genuine-original-content");
+        originalBackupStore.saveBlocking(RECORD_NAME, genuineOriginal);
+        Files.writeString(sourceFile, "already-compressed");
+
+        var compressed = Files.createTempFile("tinyimage-retry-", ".png");
+        Files.writeString(compressed, "tiny");
+        when(provider.compress(any(CompressionRequest.class))).thenAnswer(inv -> {
+            CompressionRequest req = inv.getArgument(0);
+            // Provider must see the restored genuine original, NOT the already-compressed bytes!
+            assertThat(Files.readString(req.sourceFile())).isEqualTo("genuine-original-content");
+            assertThat(req.originalSize()).isEqualTo("genuine-original-content".length());
+            return Mono.just(new CompressionResult(
+                    PROVIDER_ID, compressed, "image/png", req.originalSize(), 4, 100, 80, 100, 80, 12, "2026-12"));
+        });
+
+        var outcome = service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.COMPLETED);
+        assertThat(Files.readString(sourceFile)).isEqualTo("tiny");
+        assertThat(Files.readString(originalBackupStore.resolveReadableBackupBlocking(RECORD_NAME + ".orig")))
+                .isEqualTo("genuine-original-content");
+    }
+
+    @Test
+    void preservesBothBackupsWhenRollbackRestoreFails() throws IOException {
+        var failingContentStore = mock(AttachmentContentStore.class);
+        var tempBackup = tempDir.resolve("temp-backup.bak");
+        Files.writeString(tempBackup, "original-image-content");
+        when(failingContentStore.supports(any(Attachment.class))).thenReturn(true);
+        when(failingContentStore.resolveReadableFile(any(Attachment.class))).thenReturn(Mono.just(sourceFile));
+        when(failingContentStore.createBackup(sourceFile)).thenReturn(Mono.just(tempBackup));
+        when(failingContentStore.replaceFile(eq(sourceFile), any(Path.class))).thenReturn(Mono.empty());
+        when(failingContentStore.restoreBackup(sourceFile, tempBackup))
+                .thenReturn(Mono.error(new IOException("disk full during rollback")));
+
+        var registry = mock(CompressionProviderRegistry.class);
+        when(registry.find(PROVIDER_ID)).thenReturn(Optional.of(provider));
+        updateFails = true;
+        var compressed = Files.createTempFile("tinyimage-rb-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        var svc = new AttachmentCompressionService(
+                client,
+                new ExtensionUpdateHelper(client),
+                registry,
+                recordStore,
+                failingContentStore,
+                originalBackupStore);
+
+        var outcome = svc.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.FAILED);
+        // Both recycle bin backup and temp backup must remain intact when rollback fails!
+        assertThat(originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig"))
+                .exists();
+        assertThat(tempBackup).exists();
+        verify(failingContentStore, never()).deleteQuietly(tempBackup);
     }
 
     private Attachment copyAttachment() {

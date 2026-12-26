@@ -292,6 +292,44 @@ class CompressionJobServiceTest {
         verify(recordStore).clearBackup("rec-old");
     }
 
+    @Test
+    void disablesAllFormatsWhenEnabledMediaTypesIsExplicitlyEmpty() {
+        settings.setEnabledMediaTypes(List.of());
+        var png = attachment("png-1", "image/png", 100_000L);
+
+        assertThat(settings.isMediaTypeEnabled("image/png")).isFalse();
+        assertThat(jobService.enqueueAuto(png).block().unsupported()).isEqualTo(1);
+
+        var localPolicy = policy("default-policy", "local");
+        when(client.listAll(eq(run.halo.app.core.extension.attachment.Policy.class), any(), any()))
+                .thenReturn(Flux.just(localPolicy));
+        var coverage = jobService.computeLibraryCoverage(settings, provider).block();
+        assertThat(coverage).isEqualTo(new CompressionJobService.LibraryCoverage(0, 0, 0));
+    }
+
+    @Test
+    void reconcileMissingBackupsMarksRecordRestoredWhenAttachmentIsRestored() {
+        var restoredRec = new CompressionRecord();
+        var meta = new Metadata();
+        meta.setName("rec-restored");
+        restoredRec.setMetadata(meta);
+        var spec = new CompressionRecord.CompressionRecordSpec();
+        spec.setAttachmentName("att-restored");
+        spec.setBackupFileName("rec-restored.orig");
+        restoredRec.setSpec(spec);
+
+        var restoredAtt = attachment("att-restored", "image/png", 100_000L);
+        AttachmentMetadata.markRestored(restoredAtt);
+
+        when(recordStore.listBackups()).thenReturn(Flux.just(restoredRec));
+        when(originalBackupStore.exists("rec-restored.orig")).thenReturn(Mono.just(false));
+        when(client.fetch(Attachment.class, "att-restored")).thenReturn(Mono.just(restoredAtt));
+        when(recordStore.markRestored(eq("rec-restored"), any(Instant.class))).thenReturn(Mono.just(restoredRec));
+
+        jobService.reconcileMissingBackups().block();
+        verify(recordStore).markRestored(eq("rec-restored"), any(Instant.class));
+    }
+
     private static Attachment attachment(String name, String mediaType, long size) {
         return attachment(name, mediaType, size, "default-policy", null);
     }

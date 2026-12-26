@@ -96,4 +96,37 @@ class LocalOriginalBackupStoreTest {
                         CompressionException.class,
                         err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.PATH_UNSAFE));
     }
+
+    @Test
+    void preservesExistingBackupInsteadOfOverwritingDuringRecovery() throws IOException {
+        var realOriginal = tempDir.resolve("real-original.png");
+        Files.writeString(realOriginal, "genuine-original-bytes");
+        var first = store.save("rec-crash", realOriginal).block();
+        assertThat(first).isNotNull();
+        assertThat(first.newlyCreated()).isTrue();
+
+        var compressedOverwrite = tempDir.resolve("already-compressed.png");
+        Files.writeString(compressedOverwrite, "small");
+        var second = store.save("rec-crash", compressedOverwrite).block();
+        assertThat(second).isNotNull();
+        assertThat(second.newlyCreated()).isFalse();
+        assertThat(second.size()).isEqualTo("genuine-original-bytes".length());
+
+        var resolved = store.resolveReadableBackup("rec-crash.orig").block();
+        assertThat(Files.readString(resolved)).isEqualTo("genuine-original-bytes");
+        assertThat(store.inspectForRecord("rec-crash").block()).isNotNull();
+    }
+
+    @Test
+    void throwsFileIoWhenDeleteFailsInsteadOfSwallowing() throws IOException {
+        var trashDir = pluginsRoot.resolve("tinyimage/trash");
+        var nonEmptyDir = trashDir.resolve("stuck.orig");
+        Files.createDirectories(nonEmptyDir);
+        Files.writeString(nonEmptyDir.resolve("child"), "x");
+
+        assertThatThrownBy(() -> store.delete("stuck.orig").block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.FILE_IO));
+    }
 }

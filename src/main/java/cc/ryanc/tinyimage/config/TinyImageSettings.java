@@ -49,18 +49,19 @@ public class TinyImageSettings {
     }
 
     public boolean isMediaTypeEnabled(@Nullable String mediaType) {
-        if (enabledMediaTypes == null || enabledMediaTypes.isEmpty()) {
-            return true;
-        }
         var normalized = CompressionProvider.normalizeMediaType(mediaType);
-        return enabledMediaTypes.contains(normalized);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        return normalizedMediaTypes().contains(normalized);
     }
 
     public Set<String> normalizedMediaTypes() {
-        if (enabledMediaTypes == null || enabledMediaTypes.isEmpty()) {
+        List<String> source = enabledMediaTypes == null ? DEFAULT_MEDIA_TYPES : enabledMediaTypes;
+        if (source.isEmpty()) {
             return Set.of();
         }
-        return enabledMediaTypes.stream()
+        return source.stream()
                 .map(CompressionProvider::normalizeMediaType)
                 .filter(type -> !type.isEmpty())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
