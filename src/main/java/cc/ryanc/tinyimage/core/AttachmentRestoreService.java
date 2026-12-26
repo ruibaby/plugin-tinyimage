@@ -88,6 +88,12 @@ public class AttachmentRestoreService {
             acquired = true;
         }
         final boolean releaseLock = acquired;
+        var released = new AtomicBoolean(false);
+        Runnable release = () -> {
+            if (releaseLock && released.compareAndSet(false, true)) {
+                jobService.releaseAttachment(attachmentName);
+            }
+        };
         long size = spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
         return originalBackupStore
                 .delete(backupFile)
@@ -97,11 +103,8 @@ public class AttachmentRestoreService {
                     log.warn("Failed to clear backup {} for record {}: {}", backupFile, recordName, error.getMessage());
                     return Mono.empty();
                 })
-                .doFinally(signal -> {
-                    if (releaseLock) {
-                        jobService.releaseAttachment(attachmentName);
-                    }
-                });
+                .doOnTerminate(release)
+                .doOnCancel(release);
     }
 
     private Mono<ItemOutcome> deleteOneBackup(String recordName) {
@@ -127,16 +130,19 @@ public class AttachmentRestoreService {
                         acquired = true;
                     }
                     final boolean releaseLock = acquired;
+                    var released = new AtomicBoolean(false);
+                    Runnable release = () -> {
+                        if (releaseLock && released.compareAndSet(false, true)) {
+                            jobService.releaseAttachment(attachmentName);
+                        }
+                    };
                     long size = spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
                     return originalBackupStore
                             .delete(backupFile)
                             .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
                             .thenReturn(ItemOutcome.succeeded(size))
-                            .doFinally(signal -> {
-                                if (releaseLock) {
-                                    jobService.releaseAttachment(attachmentName);
-                                }
-                            });
+                            .doOnTerminate(release)
+                            .doOnCancel(release);
                 })
                 .onErrorResume(error -> {
                     log.warn("Failed to delete backup for record {}: {}", recordName, error.getMessage());
@@ -164,8 +170,15 @@ public class AttachmentRestoreService {
                     if (!jobService.tryAcquireAttachment(attachmentName)) {
                         return Mono.just(ItemOutcome.skipped());
                     }
+                    var released = new AtomicBoolean(false);
+                    Runnable release = () -> {
+                        if (released.compareAndSet(false, true)) {
+                            jobService.releaseAttachment(attachmentName);
+                        }
+                    };
                     return performRestore(recordName, attachmentName, backupFileName)
-                            .doFinally(signal -> jobService.releaseAttachment(attachmentName));
+                            .doOnTerminate(release)
+                            .doOnCancel(release);
                 });
     }
 

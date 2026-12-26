@@ -120,7 +120,13 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
                     if (!acquired) {
                         return Mono.error(new IllegalStateException("Attachment " + name + " is currently in flight"));
                     }
-                    return deleteRecordsAndBackups(name).doFinally(signal -> jobService.releaseAttachment(name));
+                    var released = new java.util.concurrent.atomic.AtomicBoolean(false);
+                    Runnable release = () -> {
+                        if (released.compareAndSet(false, true)) {
+                            jobService.releaseAttachment(name);
+                        }
+                    };
+                    return deleteRecordsAndBackups(name).doOnTerminate(release).doOnCancel(release);
                 })
                 .retryWhen(reactor.util.retry.Retry.fixedDelay(5, Duration.ofMillis(150))
                         .filter(IllegalStateException.class::isInstance))

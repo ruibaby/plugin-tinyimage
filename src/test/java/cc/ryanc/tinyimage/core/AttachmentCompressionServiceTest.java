@@ -297,15 +297,16 @@ class AttachmentCompressionServiceTest {
         // Cancel downstream before Attachment update commits
         subscription.dispose();
 
-        // Rollback executes asynchronously on boundedElastic; poll briefly until restored
+        // Rollback executes asynchronously on boundedElastic (restore live file, then delete newly created trash
+        // backup)
+        var trashBackup = originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig");
         long deadline = System.currentTimeMillis() + 5_000;
-        while (!"original-image-content".equals(Files.readString(sourceFile))
+        while ((!"original-image-content".equals(Files.readString(sourceFile)) || Files.exists(trashBackup))
                 && System.currentTimeMillis() < deadline) {
             Thread.sleep(25);
         }
         assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
-        assertThat(originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig"))
-                .doesNotExist();
+        assertThat(trashBackup).doesNotExist();
     }
 
     @Test

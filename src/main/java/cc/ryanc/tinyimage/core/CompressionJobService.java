@@ -30,6 +30,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
@@ -569,6 +570,12 @@ public class CompressionJobService {
                                     acquired = true;
                                 }
                                 final boolean releaseLock = acquired;
+                                var released = new AtomicBoolean(false);
+                                Runnable release = () -> {
+                                    if (releaseLock && released.compareAndSet(false, true)) {
+                                        releaseAttachment(attachmentName);
+                                    }
+                                };
                                 return originalBackupStore
                                         .delete(backupFile)
                                         .then(Mono.defer(() -> recordStore.clearBackup(recordName)))
@@ -580,11 +587,8 @@ public class CompressionJobService {
                                                     error.getMessage());
                                             return Mono.empty();
                                         })
-                                        .doFinally(signal -> {
-                                            if (releaseLock) {
-                                                releaseAttachment(attachmentName);
-                                            }
-                                        });
+                                        .doOnTerminate(release)
+                                        .doOnCancel(release);
                             },
                             BATCH_ENQUEUE_CONCURRENCY)
                     .count()
