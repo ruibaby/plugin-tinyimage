@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type {
-  CompressionRecordListResult,
   CompressionRecordView,
+  CompressionRecordViewList,
   TinyImageStats,
 } from '@/api/tinyimage'
 import {
@@ -39,10 +39,9 @@ export type RecordStatusFilter =
 
 const props = defineProps<{
   stats: TinyImageStats
-  recordsPage?: CompressionRecordListResult
+  recordsPage?: CompressionRecordViewList
   isLoading: boolean
   isError: boolean
-  errorMessage: string
   statusFilter: RecordStatusFilter
   keyword: string
   page: number
@@ -207,7 +206,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
     </div>
 
     <div v-else-if="isError && !recordsPage" class="ti-list-state">
-      <VEmpty title="记录加载失败" :message="errorMessage" size="sm">
+      <VEmpty title="记录加载失败" message="无法获取压缩记录，请稍后重试" size="sm">
         <template #actions>
           <VButton size="sm" @click="emit('refresh')">重试</VButton>
         </template>

@@ -1,17 +1,5 @@
 <script setup lang="ts">
-import type { CompressionRecordView } from '@/api/tinyimage'
-import {
-  cancelTinyImageJobs,
-  compressAttachments,
-  deleteTinyImageBackups,
-  emptyTinyImageTrash,
-  fetchTinyImageRecords,
-  fetchTinyImageStats,
-  fetchTinyImageTrash,
-  getApiErrorMessage,
-  restoreTinyImageBackups,
-  testTinyImageProvider,
-} from '@/api/tinyimage'
+import { tinyImageConsoleApi, type CompressionRecordView } from '@/api/tinyimage'
 import CompressionRecordList, {
   type RecordStatusFilter,
 } from '@/components/CompressionRecordList.vue'
@@ -81,11 +69,13 @@ const {
   isLoading: statsLoading,
   isFetching: statsFetching,
   isError: statsError,
-  error: statsErrorObj,
   refetch: refetchStats,
 } = useQuery({
   queryKey: ['plugin:tinyimage:stats'],
-  queryFn: () => fetchTinyImageStats(0),
+  queryFn: async () => {
+    const { data } = await tinyImageConsoleApi.getTinyImageStats({ limit: 0 })
+    return data
+  },
   refetchInterval: (current) => (current?.processingCount ? 1500 : false),
 })
 
@@ -94,17 +84,18 @@ const {
   isLoading: recordsLoading,
   isFetching: recordsFetching,
   isError: recordsError,
-  error: recordsErrorObj,
   refetch: refetchRecords,
 } = useQuery({
   queryKey: ['plugin:tinyimage:records', statusFilter, keyword, page, size],
-  queryFn: () =>
-    fetchTinyImageRecords({
+  queryFn: async () => {
+    const { data } = await tinyImageConsoleApi.listTinyImageRecords({
       page: page.value,
       size: size.value,
-      status: statusFilter.value,
-      keyword: keyword.value,
-    }),
+      status: statusFilter.value !== 'all' ? statusFilter.value : undefined,
+      keyword: keyword.value.trim() || undefined,
+    })
+    return data
+  },
   keepPreviousData: true,
   refetchInterval: () => (stats.value?.processingCount ? 1500 : false),
 })
@@ -114,29 +105,21 @@ const {
   isLoading: trashLoading,
   isFetching: trashFetching,
   isError: trashError,
-  error: trashErrorObj,
   refetch: refetchTrash,
 } = useQuery({
   queryKey: ['plugin:tinyimage:trash', trashKeyword, trashPage, trashSize],
-  queryFn: () =>
-    fetchTinyImageTrash({
+  queryFn: async () => {
+    const { data } = await tinyImageConsoleApi.listTinyImageTrash({
       page: trashPage.value,
       size: trashSize.value,
-      keyword: trashKeyword.value,
-    }),
+      keyword: trashKeyword.value.trim() || undefined,
+    })
+    return data
+  },
   enabled: computed(() => activeView.value === 'trash'),
   keepPreviousData: true,
 })
 
-const statsErrorMessage = computed(() =>
-  getApiErrorMessage(statsErrorObj.value, '无法获取压缩数据'),
-)
-const recordsErrorMessage = computed(() =>
-  getApiErrorMessage(recordsErrorObj.value, '无法获取压缩记录'),
-)
-const trashErrorMessage = computed(() =>
-  getApiErrorMessage(trashErrorObj.value, '无法获取回收站列表'),
-)
 const isRefreshing = computed(
   () => statsFetching.value || recordsFetching.value || trashFetching.value,
 )
@@ -227,7 +210,7 @@ const handleTestConnection = async () => {
   }
   testingConnection.value = true
   try {
-    const result = await testTinyImageProvider()
+    const { data: result } = await tinyImageConsoleApi.testTinyImageProvider()
     connectionVerified.value = result.ok
     if (result.ok) {
       const usageSuffix =
@@ -241,9 +224,8 @@ const handleTestConnection = async () => {
       Toast.error(result.message)
     }
     await queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] })
-  } catch (error) {
+  } catch {
     connectionVerified.value = false
-    Toast.error(getApiErrorMessage(error, '连接测试失败'))
   } finally {
     testingConnection.value = false
   }
@@ -290,12 +272,12 @@ const executeCompressAll = async () => {
   }
   compressingAll.value = true
   try {
-    const result = await compressAttachments({ scanAll: true })
+    const { data: result } = await tinyImageConsoleApi.compressTinyImageAttachments({
+      compressAttachmentsRequest: { scanAll: true },
+    })
     const feedback = enqueueFeedback(result)
     Toast[feedback.type](feedback.message)
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '无法发起压缩'))
   } finally {
     compressingAll.value = false
   }
@@ -325,7 +307,7 @@ const handleCancelQueue = async () => {
   }
   cancellingQueue.value = true
   try {
-    const result = await cancelTinyImageJobs()
+    const { data: result } = await tinyImageConsoleApi.cancelTinyImageJobs()
     if (result.cancelled > 0) {
       Toast.info(
         result.running > 0
@@ -336,8 +318,6 @@ const handleCancelQueue = async () => {
       Toast.info('当前没有可取消的排队任务')
     }
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '无法取消队列'))
   } finally {
     cancellingQueue.value = false
   }
@@ -349,12 +329,12 @@ const handleRetryAllFailed = async () => {
   }
   retryingAllFailed.value = true
   try {
-    const result = await compressAttachments({ retryFailed: true })
+    const { data: result } = await tinyImageConsoleApi.compressTinyImageAttachments({
+      compressAttachmentsRequest: { retryFailed: true },
+    })
     const feedback = enqueueFeedback(result)
     Toast[feedback.type](feedback.message)
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '无法重试失败记录'))
   } finally {
     retryingAllFailed.value = false
   }
@@ -367,12 +347,12 @@ const handleRetryOne = async (record: CompressionRecordView) => {
   }
   retryingAttachment.value = name
   try {
-    const result = await compressAttachments({ attachmentNames: [name] })
+    const { data: result } = await tinyImageConsoleApi.compressTinyImageAttachments({
+      compressAttachmentsRequest: { attachmentNames: [name] },
+    })
     const feedback = enqueueFeedback(result)
     Toast[feedback.type](feedback.message)
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '无法重新压缩'))
   } finally {
     retryingAttachment.value = null
   }
@@ -385,7 +365,9 @@ const executeRestoreOne = async (record: CompressionRecordView) => {
   }
   restoringRecord.value = recordName
   try {
-    const result = await restoreTinyImageBackups([recordName])
+    const { data: result } = await tinyImageConsoleApi.restoreTinyImageTrash({
+      trashRecordsRequest: { recordNames: [recordName] },
+    })
     if (result.succeeded > 0) {
       Toast.success(`已恢复原图「${record.displayName || record.attachmentName || recordName}」`)
     } else if (result.notFound > 0) {
@@ -399,8 +381,6 @@ const executeRestoreOne = async (record: CompressionRecordView) => {
       invalidateAll(),
       queryClient.invalidateQueries({ queryKey: ['attachments'] }),
     ])
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '恢复原图失败'))
   } finally {
     restoringRecord.value = null
   }
@@ -427,7 +407,9 @@ const executeRestoreBatch = async (recordNames: string[]) => {
   }
   batchRestoring.value = true
   try {
-    const result = await restoreTinyImageBackups(recordNames)
+    const { data: result } = await tinyImageConsoleApi.restoreTinyImageTrash({
+      trashRecordsRequest: { recordNames },
+    })
     if (result.succeeded > 0) {
       const extras: string[] = []
       if (result.notFound > 0) extras.push(`${result.notFound} 张不存在`)
@@ -444,8 +426,6 @@ const executeRestoreBatch = async (recordNames: string[]) => {
       invalidateAll(),
       queryClient.invalidateQueries({ queryKey: ['attachments'] }),
     ])
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '批量恢复原图失败'))
   } finally {
     batchRestoring.value = false
   }
@@ -471,7 +451,9 @@ const executeDeleteBackupBatch = async (recordNames: string[]) => {
   }
   batchDeleting.value = true
   try {
-    const result = await deleteTinyImageBackups(recordNames)
+    const { data: result } = await tinyImageConsoleApi.deleteTinyImageTrash({
+      trashRecordsRequest: { recordNames },
+    })
     if (result.succeeded > 0) {
       Toast.success(
         result.bytes > 0
@@ -482,8 +464,6 @@ const executeDeleteBackupBatch = async (recordNames: string[]) => {
       Toast.info('所选备份已不存在')
     }
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '批量删除备份失败'))
   } finally {
     batchDeleting.value = false
   }
@@ -510,7 +490,9 @@ const executeDeleteBackupOne = async (record: CompressionRecordView) => {
   }
   deletingRecord.value = recordName
   try {
-    const result = await deleteTinyImageBackups([recordName])
+    const { data: result } = await tinyImageConsoleApi.deleteTinyImageTrash({
+      trashRecordsRequest: { recordNames: [recordName] },
+    })
     if (result.succeeded > 0) {
       Toast.success(
         result.bytes > 0
@@ -521,8 +503,6 @@ const executeDeleteBackupOne = async (record: CompressionRecordView) => {
       Toast.info('该备份已不存在')
     }
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '删除备份失败'))
   } finally {
     deletingRecord.value = null
   }
@@ -549,7 +529,7 @@ const executeEmptyTrash = async () => {
   }
   emptyingTrash.value = true
   try {
-    const result = await emptyTinyImageTrash()
+    const { data: result } = await tinyImageConsoleApi.emptyTinyImageTrash()
     if (result.deletedCount > 0) {
       Toast.success(
         `已清空回收站，删除 ${result.deletedCount} 张原图备份，释放 ${formatBytes(result.freedBytes)}`,
@@ -559,8 +539,6 @@ const executeEmptyTrash = async () => {
     }
     trashPage.value = 1
     await invalidateAll()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '清空回收站失败'))
   } finally {
     emptyingTrash.value = false
   }
@@ -691,7 +669,7 @@ const handleEmptyTrash = () => {
       </VCard>
 
       <VCard v-else-if="statsError && !stats" class="ti-state-card">
-        <VEmpty title="加载失败" :message="statsErrorMessage" size="sm">
+        <VEmpty title="加载失败" message="无法获取压缩数据，请稍后重试" size="sm">
           <template #actions>
             <VButton size="sm" @click="handleRefresh">重试</VButton>
           </template>
@@ -743,7 +721,6 @@ const handleEmptyTrash = () => {
           :records-page="recordsPage"
           :is-loading="recordsLoading"
           :is-error="recordsError"
-          :error-message="recordsErrorMessage"
           :status-filter="statusFilter"
           :keyword="keyword"
           :page="page"
@@ -769,7 +746,6 @@ const handleEmptyTrash = () => {
           :trash-page="trashPageData"
           :is-loading="trashLoading"
           :is-error="trashError"
-          :error-message="trashErrorMessage"
           :keyword="trashKeyword"
           :page="trashPage"
           :size="trashSize"

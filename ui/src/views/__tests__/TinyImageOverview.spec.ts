@@ -1,11 +1,24 @@
-import type { CompressionRecordListResult, TinyImageStats } from '@/api/tinyimage'
-import * as api from '@/api/tinyimage'
+import {
+  tinyImageConsoleApi,
+  type CancelJobsResponse,
+  type CompressAttachmentsResponse,
+  type CompressionRecordViewList,
+  type ConnectionTestResult,
+  type EmptyTrashResponse,
+  type TinyImageStats,
+  type TrashActionResponse,
+} from '@/api/tinyimage'
 import TinyImageOverview from '@/views/TinyImageOverview.vue'
 import { Dialog, Toast } from '@halo-dev/components'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
+import type { AxiosResponse } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+
+function ok<T>(data: T): AxiosResponse<T> {
+  return { data } as AxiosResponse<T>
+}
 
 vi.mock('@halo-dev/ui-shared', () => ({
   utils: {
@@ -132,7 +145,7 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
   }
 }
 
-function makeRecordsPage(): CompressionRecordListResult {
+function makeRecordsPage(): CompressionRecordViewList {
   return {
     page: 1,
     size: 20,
@@ -196,19 +209,21 @@ describe('TinyImageOverview', () => {
   })
 
   async function mountOverview(stats = makeStats()) {
-    vi.spyOn(api, 'fetchTinyImageStats').mockResolvedValue(stats)
-    vi.spyOn(api, 'fetchTinyImageRecords').mockResolvedValue(makeRecordsPage())
-    vi.spyOn(api, 'fetchTinyImageTrash').mockResolvedValue({
-      page: 1,
-      size: 20,
-      total: 1,
-      totalPages: 1,
-      first: true,
-      last: true,
-      hasNext: false,
-      hasPrevious: false,
-      items: [makeRecordsPage().items[0]!],
-    })
+    vi.spyOn(tinyImageConsoleApi, 'getTinyImageStats').mockResolvedValue(ok(stats))
+    vi.spyOn(tinyImageConsoleApi, 'listTinyImageRecords').mockResolvedValue(ok(makeRecordsPage()))
+    vi.spyOn(tinyImageConsoleApi, 'listTinyImageTrash').mockResolvedValue(
+      ok({
+        page: 1,
+        size: 20,
+        total: 1,
+        totalPages: 1,
+        first: true,
+        last: true,
+        hasNext: false,
+        hasPrevious: false,
+        items: [makeRecordsPage().items[0]!],
+      }),
+    )
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -234,14 +249,18 @@ describe('TinyImageOverview', () => {
   }
 
   it('renders coverage, quota, policies, and records with inline retry', async () => {
-    const compressSpy = vi.spyOn(api, 'compressAttachments').mockResolvedValue({
-      scanAll: false,
-      total: 1,
-      queued: 1,
-      skipped: 0,
-      unsupported: 0,
-      notFound: 0,
-    })
+    const compressSpy = vi
+      .spyOn(tinyImageConsoleApi, 'compressTinyImageAttachments')
+      .mockResolvedValue(
+        ok<CompressAttachmentsResponse>({
+          scanAll: false,
+          total: 1,
+          queued: 1,
+          skipped: 0,
+          unsupported: 0,
+          notFound: 0,
+        }),
+      )
     const { wrapper } = await mountOverview()
 
     expect(wrapper.text()).toContain('附件库优化进度')
@@ -260,7 +279,9 @@ describe('TinyImageOverview', () => {
     await retryButton!.trigger('click')
     await flushPromises()
 
-    expect(compressSpy).toHaveBeenCalledWith({ attachmentNames: ['att-2'] })
+    expect(compressSpy).toHaveBeenCalledWith({
+      compressAttachmentsRequest: { attachmentNames: ['att-2'] },
+    })
     expect(Toast.success).toHaveBeenCalled()
   })
 
@@ -282,16 +303,18 @@ describe('TinyImageOverview', () => {
   })
 
   it('tests connection and updates badge to verified', async () => {
-    vi.spyOn(api, 'testTinyImageProvider').mockResolvedValue({
-      providerId: 'tinypng',
-      providerName: 'TinyPNG',
-      ok: true,
-      code: 'ok',
-      message: 'TinyPNG API Key 验证通过',
-      usageCount: 22,
-      usageMonth: '2026-12',
-      monthlyQuotaLimit: 500,
-    })
+    vi.spyOn(tinyImageConsoleApi, 'testTinyImageProvider').mockResolvedValue(
+      ok<ConnectionTestResult>({
+        providerId: 'tinypng',
+        providerName: 'TinyPNG',
+        ok: true,
+        code: 'ok',
+        message: 'TinyPNG API Key 验证通过',
+        usageCount: 22,
+        usageMonth: '2026-12',
+        monthlyQuotaLimit: 500,
+      }),
+    )
     const { wrapper } = await mountOverview()
 
     const testBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '测试连接')
@@ -304,10 +327,14 @@ describe('TinyImageOverview', () => {
   })
 
   it('shows halt alert and cancel queue action when processing', async () => {
-    const cancelSpy = vi.spyOn(api, 'cancelTinyImageJobs').mockResolvedValue({
-      cancelled: 5,
-      running: 1,
-    })
+    const cancelSpy = vi
+      .spyOn(tinyImageConsoleApi, 'cancelTinyImageJobs')
+      .mockResolvedValue(
+        ok<CancelJobsResponse>({
+          cancelled: 5,
+          running: 1,
+        }),
+      )
     const { wrapper } = await mountOverview(
       makeStats({
         processingCount: 6,
@@ -331,26 +358,32 @@ describe('TinyImageOverview', () => {
   })
 
   it('opens recycle bin view and confirms restore, delete backup, and empty trash', async () => {
-    const restoreSpy = vi.spyOn(api, 'restoreTinyImageBackups').mockResolvedValue({
-      total: 1,
-      succeeded: 1,
-      skipped: 0,
-      notFound: 0,
-      failed: 0,
-      bytes: 2048 * 1024,
-    })
-    const deleteSpy = vi.spyOn(api, 'deleteTinyImageBackups').mockResolvedValue({
-      total: 1,
-      succeeded: 1,
-      skipped: 0,
-      notFound: 0,
-      failed: 0,
-      bytes: 2048 * 1024,
-    })
-    const emptySpy = vi.spyOn(api, 'emptyTinyImageTrash').mockResolvedValue({
-      deletedCount: 2,
-      freedBytes: 3 * 1024 * 1024,
-    })
+    const restoreSpy = vi.spyOn(tinyImageConsoleApi, 'restoreTinyImageTrash').mockResolvedValue(
+      ok<TrashActionResponse>({
+        total: 1,
+        succeeded: 1,
+        skipped: 0,
+        notFound: 0,
+        failed: 0,
+        bytes: 2048 * 1024,
+      }),
+    )
+    const deleteSpy = vi.spyOn(tinyImageConsoleApi, 'deleteTinyImageTrash').mockResolvedValue(
+      ok<TrashActionResponse>({
+        total: 1,
+        succeeded: 1,
+        skipped: 0,
+        notFound: 0,
+        failed: 0,
+        bytes: 2048 * 1024,
+      }),
+    )
+    const emptySpy = vi.spyOn(tinyImageConsoleApi, 'emptyTinyImageTrash').mockResolvedValue(
+      ok<EmptyTrashResponse>({
+        deletedCount: 2,
+        freedBytes: 3 * 1024 * 1024,
+      }),
+    )
 
     const { wrapper } = await mountOverview()
 
@@ -375,7 +408,7 @@ describe('TinyImageOverview', () => {
     expect(restoreDialogArgs.title).toBe('确认恢复原图？')
     await restoreDialogArgs.onConfirm()
     await flushPromises()
-    expect(restoreSpy).toHaveBeenCalledWith(['r1'])
+    expect(restoreSpy).toHaveBeenCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
     expect(Toast.success).toHaveBeenCalled()
 
     const deleteBtn = wrapper.findAll('button').find((btn) => btn.text().includes('删除备份'))
@@ -389,7 +422,7 @@ describe('TinyImageOverview', () => {
     expect(deleteDialogArgs.title).toBe('确认删除此原图备份？')
     await deleteDialogArgs.onConfirm()
     await flushPromises()
-    expect(deleteSpy).toHaveBeenCalledWith(['r1'])
+    expect(deleteSpy).toHaveBeenCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
 
     const emptyBtn = wrapper.findAll('button').find((btn) => btn.text().includes('清空回收站'))
     expect(emptyBtn).toBeDefined()
@@ -423,7 +456,7 @@ describe('TinyImageOverview', () => {
     expect(batchRestoreArgs.title).toBe('确认批量恢复 1 张原图？')
     await batchRestoreArgs.onConfirm()
     await flushPromises()
-    expect(restoreSpy).toHaveBeenLastCalledWith(['r1'])
+    expect(restoreSpy).toHaveBeenLastCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
 
     const batchDeleteBtn = wrapper
       .findAll('button')
@@ -438,6 +471,6 @@ describe('TinyImageOverview', () => {
     expect(batchDeleteArgs.title).toBe('确认批量删除 1 张原图备份？')
     await batchDeleteArgs.onConfirm()
     await flushPromises()
-    expect(deleteSpy).toHaveBeenLastCalledWith(['r1'])
+    expect(deleteSpy).toHaveBeenLastCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
   })
 })

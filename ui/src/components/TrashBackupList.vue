@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type {
-  CompressionRecordListResult,
   CompressionRecordView,
+  CompressionRecordViewList,
   TinyImageStats,
 } from '@/api/tinyimage'
 import {
@@ -26,10 +26,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps<{
   stats: TinyImageStats
-  trashPage?: CompressionRecordListResult
+  trashPage?: CompressionRecordViewList
   isLoading: boolean
   isError: boolean
-  errorMessage: string
   keyword: string
   page: number
   size: number
@@ -254,7 +253,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
     </div>
 
     <div v-else-if="isError && !trashPage" class="ti-list-state">
-      <VEmpty title="回收站加载失败" :message="errorMessage" size="sm">
+      <VEmpty title="回收站加载失败" message="无法获取回收站列表，请稍后重试" size="sm">
         <template #actions>
           <VButton size="sm" @click="emit('refresh')">重试</VButton>
         </template>

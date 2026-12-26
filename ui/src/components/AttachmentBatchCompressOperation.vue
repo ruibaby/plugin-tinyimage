@@ -2,7 +2,7 @@
 import { Toast, VButton } from '@halo-dev/components'
 import { useQueryClient } from '@tanstack/vue-query'
 import { ref } from 'vue'
-import { compressAttachments, getApiErrorMessage } from '@/api/tinyimage'
+import { tinyImageConsoleApi } from '@/api/tinyimage'
 import { enqueueFeedback, watchCompressionCompletion } from '@/utils/tinyimage'
 
 defineOptions({ inheritAttrs: false })
@@ -22,8 +22,10 @@ const handleCompress = async () => {
   }
   loading.value = true
   try {
-    const result = await compressAttachments({
-      attachmentNames: props.attachmentNames,
+    const { data: result } = await tinyImageConsoleApi.compressTinyImageAttachments({
+      compressAttachmentsRequest: {
+        attachmentNames: props.attachmentNames,
+      },
     })
     const feedback = enqueueFeedback(result)
     Toast[feedback.type](feedback.message)
@@ -36,8 +38,6 @@ const handleCompress = async () => {
       watchCompressionCompletion(queryClient)
     }
     await props.refresh()
-  } catch (error) {
-    Toast.error(getApiErrorMessage(error, '无法发起压缩'))
   } finally {
     loading.value = false
   }

@@ -1,7 +1,8 @@
 import type { Attachment } from '@halo-dev/api-client'
 import type { QueryClient } from '@tanstack/vue-query'
+import type { AxiosResponse } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as api from '@/api/tinyimage'
+import { tinyImageConsoleApi, type TinyImageStats } from '@/api/tinyimage'
 import {
   enqueueFeedback,
   formatBytes,
@@ -116,15 +117,19 @@ describe('tinyimage utils', () => {
 
   it('deduplicates concurrent completion watchers and stops on completion', async () => {
     const fetchSpy = vi
-      .spyOn(api, 'fetchTinyImageStats')
+      .spyOn(tinyImageConsoleApi, 'getTinyImageStats')
       .mockResolvedValueOnce({
-        processingCount: 2,
-        supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
-      } as api.TinyImageStats)
+        data: {
+          processingCount: 2,
+          supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
+        },
+      } as AxiosResponse<TinyImageStats>)
       .mockResolvedValueOnce({
-        processingCount: 0,
-        supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
-      } as api.TinyImageStats)
+        data: {
+          processingCount: 0,
+          supportedMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
+        },
+      } as AxiosResponse<TinyImageStats>)
 
     const invalidateQueries = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const queryClient = { invalidateQueries } as unknown as QueryClient
@@ -151,7 +156,9 @@ describe('tinyimage utils', () => {
       isAxiosError: true,
       response: { status: 401 },
     })
-    const fetchSpy = vi.spyOn(api, 'fetchTinyImageStats').mockRejectedValue(authError)
+    const fetchSpy = vi
+      .spyOn(tinyImageConsoleApi, 'getTinyImageStats')
+      .mockRejectedValue(authError)
     const queryClient = {
       invalidateQueries: vi.fn<() => Promise<void>>(),
     } as unknown as QueryClient

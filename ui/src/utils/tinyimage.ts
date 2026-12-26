@@ -1,7 +1,7 @@
 import type { Attachment } from '@halo-dev/api-client'
 import type { QueryClient } from '@tanstack/vue-query'
 import axios from 'axios'
-import { fetchTinyImageStats, type CompressAttachmentsResponse } from '@/api/tinyimage'
+import { tinyImageConsoleApi, type CompressAttachmentsResponse } from '@/api/tinyimage'
 
 export const TINYIMAGE_STATUS_LABEL = 'tinyimage.halo.run/status'
 
@@ -301,7 +301,10 @@ export function watchCompressionCompletion(queryClient: QueryClient): void {
     activeWatchTimer = null
     attempts += 1
     try {
-      const stats = await fetchTinyImageStats(0)
+      const { data: stats } = await tinyImageConsoleApi.getTinyImageStats(
+        { limit: 0 },
+        { mute: true },
+      )
       if (token !== activeWatchToken) {
         return
       }
