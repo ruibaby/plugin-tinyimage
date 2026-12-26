@@ -87,6 +87,7 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         if (extension.groupVersionKind() == null || !ATTACHMENT_GVK.equals(extension.groupVersionKind())) {
             return;
         }
+        jobService.invalidateLibraryCoverageCache();
         if (!isAutoCompressibleCandidate(attachment)) {
             return;
         }
@@ -109,6 +110,7 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         if (extension.groupVersionKind() == null || !ATTACHMENT_GVK.equals(extension.groupVersionKind())) {
             return;
         }
+        jobService.invalidateLibraryCoverageCache();
         var name = attachmentName(attachment);
         if (!StringUtils.hasText(name)) {
             return;

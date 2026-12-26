@@ -9,10 +9,37 @@ on:
       - main
 
 jobs:
-  ci:
-    uses: halo-sigs/reusable-workflows/.github/workflows/plugin-ci.yaml@v5
-    with:
-      ui-path: "ui"
-      pnpm-version: 10
-      node-version: 24
-      java-version: 21
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install UI dependencies & run UI checks
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run type-check
+          pnpm run test:unit
+          pnpm run lint
+
+      - name: Build & verify plugin JAR
+        uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew spotlessCheck check build --console=plain

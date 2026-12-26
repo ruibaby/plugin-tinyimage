@@ -395,5 +395,41 @@ describe('TinyImageOverview', () => {
     await emptyDialogArgs.onConfirm()
     await flushPromises()
     expect(emptySpy).toHaveBeenCalled()
+
+    // Batch select & restore / delete
+    const selectAllCheckbox = wrapper.find('input[aria-label="全选当前页备份"]')
+    expect(selectAllCheckbox.exists()).toBe(true)
+    await selectAllCheckbox.setValue(true)
+    await flushPromises()
+
+    const batchRestoreBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('批量恢复 (1)'))
+    expect(batchRestoreBtn).toBeDefined()
+    await batchRestoreBtn!.trigger('click')
+    const batchRestoreCalls = vi.mocked(Dialog.warning).mock.calls
+    const batchRestoreArgs = batchRestoreCalls[batchRestoreCalls.length - 1]?.[0] as {
+      title: string
+      onConfirm: () => Promise<void>
+    }
+    expect(batchRestoreArgs.title).toBe('确认批量恢复 1 张原图？')
+    await batchRestoreArgs.onConfirm()
+    await flushPromises()
+    expect(restoreSpy).toHaveBeenLastCalledWith(['r1'])
+
+    const batchDeleteBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('批量删除 (1)'))
+    expect(batchDeleteBtn).toBeDefined()
+    await batchDeleteBtn!.trigger('click')
+    const batchDeleteCalls = vi.mocked(Dialog.warning).mock.calls
+    const batchDeleteArgs = batchDeleteCalls[batchDeleteCalls.length - 1]?.[0] as {
+      title: string
+      onConfirm: () => Promise<void>
+    }
+    expect(batchDeleteArgs.title).toBe('确认批量删除 1 张原图备份？')
+    await batchDeleteArgs.onConfirm()
+    await flushPromises()
+    expect(deleteSpy).toHaveBeenLastCalledWith(['r1'])
   })
 })

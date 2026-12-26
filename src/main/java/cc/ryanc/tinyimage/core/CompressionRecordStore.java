@@ -1,11 +1,16 @@
 package cc.ryanc.tinyimage.core;
 
+import static run.halo.app.extension.index.query.Queries.contains;
+import static run.halo.app.extension.index.query.Queries.equal;
+import static run.halo.app.extension.index.query.Queries.in;
+import static run.halo.app.extension.index.query.Queries.isNull;
+
 import cc.ryanc.tinyimage.extension.CompressionRecord;
 import cc.ryanc.tinyimage.extension.CompressionStatus;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -24,9 +29,6 @@ import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.PageRequestImpl;
 import run.halo.app.extension.ReactiveExtensionClient;
-import run.halo.app.extension.index.query.Query;
-import run.halo.app.extension.index.query.QueryFactory;
-import run.halo.app.extension.router.selector.FieldSelector;
 
 @Slf4j
 @Component
@@ -285,9 +287,10 @@ public class CompressionRecordStore {
         if (!StringUtils.hasText(attachmentName)) {
             return Flux.empty();
         }
-        var options = new ListOptions()
-                .setFieldSelector(
-                        FieldSelector.of(QueryFactory.equal(CompressionRecord.INDEX_ATTACHMENT_NAME, attachmentName)));
+        var options = ListOptions.builder()
+                .fieldQuery(equal(CompressionRecord.INDEX_ATTACHMENT_NAME, attachmentName))
+                .andQuery(isNull("metadata.deletionTimestamp"))
+                .build();
         return client.listAll(CompressionRecord.class, options, Sort.unsorted());
     }
 
@@ -304,23 +307,23 @@ public class CompressionRecordStore {
     }
 
     public Flux<CompressionRecord> listBackups() {
-        var options = new ListOptions()
-                .setFieldSelector(
-                        FieldSelector.of(QueryFactory.equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true")));
+        var options = ListOptions.builder()
+                .fieldQuery(equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true"))
+                .andQuery(isNull("metadata.deletionTimestamp"))
+                .build();
         return client.listAll(CompressionRecord.class, options, Sort.unsorted());
     }
 
     public Mono<ListResult<CompressionRecord>> listBackupPage(@Nullable String keyword, int page, int size) {
-        var queries = new ArrayList<Query>();
-        queries.add(QueryFactory.equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true"));
+        var builder = ListOptions.builder()
+                .fieldQuery(equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true"))
+                .andQuery(isNull("metadata.deletionTimestamp"));
         if (StringUtils.hasText(keyword)) {
-            queries.add(QueryFactory.contains(
+            builder.andQuery(contains(
                     CompressionRecord.INDEX_DISPLAY_NAME, keyword.trim().toLowerCase(Locale.ROOT)));
         }
-        Query combined = queries.size() == 1 ? queries.get(0) : QueryFactory.and(queries);
-        var options = new ListOptions().setFieldSelector(FieldSelector.of(combined));
-        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME));
-        return client.listBy(CompressionRecord.class, options, PageRequestImpl.of(page, size, sort));
+        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME), Sort.Order.asc("metadata.name"));
+        return client.listBy(CompressionRecord.class, builder.build(), PageRequestImpl.of(page, size, sort));
     }
 
     public Mono<CompressionRecord> find(String recordName) {
@@ -328,46 +331,46 @@ public class CompressionRecordStore {
     }
 
     public Flux<CompressionRecord> listAll() {
-        return client.listAll(CompressionRecord.class, new ListOptions(), Sort.unsorted());
+        var options = ListOptions.builder()
+                .fieldQuery(isNull("metadata.deletionTimestamp"))
+                .build();
+        return client.listAll(CompressionRecord.class, options, Sort.unsorted());
     }
 
     public Flux<CompressionRecord> listByStatuses(Set<CompressionStatus> statuses) {
         if (statuses == null || statuses.isEmpty()) {
             return Flux.empty();
         }
-        var values = statuses.stream()
-                .map(status -> status.name().toLowerCase(Locale.ROOT))
+        List<Object> values = statuses.stream()
+                .map(status -> (Object) status.name().toLowerCase(Locale.ROOT))
                 .toList();
-        var options = new ListOptions()
-                .setFieldSelector(FieldSelector.of(QueryFactory.in(CompressionRecord.INDEX_STATUS, values)));
+        var options = ListOptions.builder()
+                .fieldQuery(in(CompressionRecord.INDEX_STATUS, values))
+                .andQuery(isNull("metadata.deletionTimestamp"))
+                .build();
         return client.listAll(CompressionRecord.class, options, Sort.unsorted());
     }
 
     public Mono<ListResult<CompressionRecord>> listPage(
             @Nullable String status, @Nullable String provider, @Nullable String keyword, int page, int size) {
-        var queries = new ArrayList<Query>();
+        var builder = ListOptions.builder().fieldQuery(isNull("metadata.deletionTimestamp"));
         if (StringUtils.hasText(status)) {
             var normalizedStatus = status.trim().toLowerCase(Locale.ROOT);
             if ("processing".equals(normalizedStatus)) {
-                queries.add(QueryFactory.in(CompressionRecord.INDEX_STATUS, "queued", "running"));
+                builder.andQuery(in(CompressionRecord.INDEX_STATUS, "queued", "running"));
             } else {
-                queries.add(QueryFactory.equal(CompressionRecord.INDEX_STATUS, normalizedStatus));
+                builder.andQuery(equal(CompressionRecord.INDEX_STATUS, normalizedStatus));
             }
         }
         if (StringUtils.hasText(provider)) {
-            queries.add(QueryFactory.equal(CompressionRecord.INDEX_PROVIDER, provider.trim()));
+            builder.andQuery(equal(CompressionRecord.INDEX_PROVIDER, provider.trim()));
         }
         if (StringUtils.hasText(keyword)) {
-            queries.add(QueryFactory.contains(
+            builder.andQuery(contains(
                     CompressionRecord.INDEX_DISPLAY_NAME, keyword.trim().toLowerCase(Locale.ROOT)));
         }
-        var options = new ListOptions();
-        if (!queries.isEmpty()) {
-            Query combined = queries.size() == 1 ? queries.get(0) : QueryFactory.and(queries);
-            options.setFieldSelector(FieldSelector.of(combined));
-        }
-        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME));
-        return client.listBy(CompressionRecord.class, options, PageRequestImpl.of(page, size, sort));
+        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME), Sort.Order.asc("metadata.name"));
+        return client.listBy(CompressionRecord.class, builder.build(), PageRequestImpl.of(page, size, sort));
     }
 
     private Mono<CompressionRecord> updateRecord(

@@ -186,6 +186,7 @@ public class AttachmentRestoreService {
                                             return Mono.empty();
                                         })))
                                 .then(Mono.defer(() -> recordStore.markRestored(recordName, Instant.now())))
+                                .doOnSuccess(ignored -> jobService.invalidateLibraryCoverageCache())
                                 .thenReturn(ItemOutcome.succeeded(backupSize))))
                 .onErrorResume(error -> {
                     if (error instanceof CompressionException ce

@@ -134,6 +134,37 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
     }
 
     @Override
+    public Mono<Boolean> exists(@Nullable String backupFileName) {
+        if (!StringUtils.hasText(backupFileName)) {
+            return Mono.just(false);
+        }
+        return Mono.fromCallable(() -> existsBlocking(backupFileName)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public boolean existsBlocking(@Nullable String backupFileName) {
+        if (!StringUtils.hasText(backupFileName) || !isSafeFileName(backupFileName)) {
+            return false;
+        }
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            return false;
+        }
+        Path candidate = root.resolve(backupFileName).normalize();
+        if (!candidate.startsWith(root) || !candidate.getParent().equals(root)) {
+            return false;
+        }
+        try {
+            Path realRoot = root.toRealPath();
+            Path realCandidate = candidate.toRealPath();
+            return realCandidate.startsWith(realRoot)
+                    && realCandidate.getParent().equals(realRoot)
+                    && Files.isRegularFile(realCandidate);
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    @Override
     public Mono<Void> delete(@Nullable String backupFileName) {
         if (!StringUtils.hasText(backupFileName)) {
             return Mono.empty();

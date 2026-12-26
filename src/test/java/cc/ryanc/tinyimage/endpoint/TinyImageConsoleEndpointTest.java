@@ -81,6 +81,8 @@ class TinyImageConsoleEndpointTest {
                 .isEqualTo(1)
                 .jsonPath("$.items[0].attachmentName")
                 .isEqualTo("a1");
+
+        webClient.get().uri("/records?status=bogus").exchange().expectStatus().isBadRequest();
     }
 
     @Test

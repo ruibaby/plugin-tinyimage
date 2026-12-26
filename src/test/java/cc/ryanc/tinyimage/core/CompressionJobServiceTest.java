@@ -46,6 +46,8 @@ class CompressionJobServiceTest {
 
     private AttachmentCompressionService compressionService;
 
+    private OriginalBackupStore originalBackupStore;
+
     private CompressionJobService jobService;
 
     private TinyImageSettings settings;
@@ -58,6 +60,8 @@ class CompressionJobServiceTest {
         contentStore = mock(AttachmentContentStore.class);
         recordStore = mock(CompressionRecordStore.class);
         compressionService = mock(AttachmentCompressionService.class);
+        originalBackupStore = mock(OriginalBackupStore.class);
+        when(recordStore.listBackups()).thenReturn(Flux.empty());
 
         when(provider.id()).thenReturn("local-mock");
         when(provider.displayName()).thenReturn("Local Mock");
@@ -93,7 +97,7 @@ class CompressionJobServiceTest {
 
         var registry = new CompressionProviderRegistry(List.of(provider));
         jobService = new CompressionJobService(
-                client, settingsService, registry, contentStore, recordStore, compressionService);
+                client, settingsService, registry, contentStore, recordStore, compressionService, originalBackupStore);
     }
 
     @Test
@@ -178,6 +182,46 @@ class CompressionJobServiceTest {
         assertThat(retrySummary.queued()).isEqualTo(1);
         verify(recordStore, times(2)).markQueued(eq(att2), eq("local-mock"), eq(100_000L));
         jobService.stop();
+    }
+
+    @Test
+    void reconcilesMissingRecycleBinBackupsAndCachesLibraryCoverage() {
+        var missingRec = new CompressionRecord();
+        var missingMeta = new Metadata();
+        missingMeta.setName("rec-missing");
+        missingRec.setMetadata(missingMeta);
+        var missingSpec = new CompressionRecord.CompressionRecordSpec();
+        missingSpec.setBackupFileName("rec-missing.orig");
+        missingRec.setSpec(missingSpec);
+
+        var okRec = new CompressionRecord();
+        var okMeta = new Metadata();
+        okMeta.setName("rec-ok");
+        okRec.setMetadata(okMeta);
+        var okSpec = new CompressionRecord.CompressionRecordSpec();
+        okSpec.setBackupFileName("rec-ok.orig");
+        okRec.setSpec(okSpec);
+
+        when(recordStore.listBackups()).thenReturn(Flux.just(missingRec, okRec));
+        when(originalBackupStore.exists("rec-missing.orig")).thenReturn(Mono.just(false));
+        when(originalBackupStore.exists("rec-ok.orig")).thenReturn(Mono.just(true));
+        when(recordStore.clearBackup("rec-missing")).thenReturn(Mono.just(missingRec));
+
+        jobService.reconcileMissingBackups().block();
+        verify(recordStore).clearBackup("rec-missing");
+
+        var att = attachment("a1", "image/png", 100_000L);
+        when(client.listAll(eq(Attachment.class), any(), any())).thenReturn(Flux.just(att));
+
+        var first = jobService.computeLibraryCoverage(settings, provider).block();
+        var second = jobService.computeLibraryCoverage(settings, provider).block();
+        assertThat(first).isEqualTo(new CompressionJobService.LibraryCoverage(1, 1));
+        assertThat(second).isEqualTo(first);
+        verify(client, times(1)).listAll(eq(Attachment.class), any(), any());
+
+        jobService.invalidateLibraryCoverageCache();
+        jobService.computeLibraryCoverage(settings, provider).block();
+        verify(client, times(2)).listAll(eq(Attachment.class), any(), any());
     }
 
     private static Attachment attachment(String name, String mediaType, long size) {

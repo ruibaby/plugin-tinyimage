@@ -1,5 +1,7 @@
 package cc.ryanc.tinyimage.core;
 
+import static run.halo.app.extension.index.query.Queries.isNull;
+
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
 import cc.ryanc.tinyimage.config.TinyImageSettings;
 import cc.ryanc.tinyimage.config.TinyImageSettingsService;
@@ -13,6 +15,7 @@ import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.ConnectionTestResult;
 import cc.ryanc.tinyimage.provider.ProviderHealth;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
@@ -47,6 +50,8 @@ public class CompressionJobService {
 
     private static final int MAX_RATE_LIMIT_RETRIES = 2;
 
+    private static final Duration COVERAGE_CACHE_TTL = Duration.ofSeconds(10);
+
     private final ReactiveExtensionClient client;
 
     private final TinyImageSettingsService settingsService;
@@ -59,6 +64,8 @@ public class CompressionJobService {
 
     private final AttachmentCompressionService compressionService;
 
+    private final OriginalBackupStore originalBackupStore;
+
     private final Queue<QueuedJob> queue = new ConcurrentLinkedQueue<>();
 
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
@@ -68,6 +75,8 @@ public class CompressionJobService {
     private final AtomicInteger running = new AtomicInteger();
 
     private final AtomicReference<QueueHaltState> haltState = new AtomicReference<>();
+
+    private final AtomicReference<CachedCoverage> coverageCache = new AtomicReference<>();
 
     private final Object pumpLock = new Object();
 
@@ -109,7 +118,7 @@ public class CompressionJobService {
     public Mono<EnqueueSummary> enqueueAllUnprocessed() {
         return requireReadyContext().flatMap(context -> {
             clearHaltState();
-            return client.listAll(Attachment.class, new ListOptions(), Sort.unsorted())
+            return client.listAll(Attachment.class, activeAttachmentOptions(), Sort.unsorted())
                     .filter(attachment -> isUnprocessedEligible(attachment, context.settings(), context.provider()))
                     .flatMapSequential(
                             attachment ->
@@ -190,7 +199,16 @@ public class CompressionJobService {
         if (provider == null) {
             return Mono.just(new LibraryCoverage(0, 0));
         }
-        return client.listAll(Attachment.class, new ListOptions(), Sort.unsorted())
+        var cacheKey =
+                new CoverageCacheKey(provider.id(), settings.normalizedMediaTypes(), settings.minFileSizeBytes());
+        var now = Instant.now();
+        var cached = coverageCache.get();
+        if (cached != null
+                && cached.key().equals(cacheKey)
+                && now.isBefore(cached.computedAt().plus(COVERAGE_CACHE_TTL))) {
+            return Mono.just(cached.coverage());
+        }
+        return client.listAll(Attachment.class, activeAttachmentOptions(), Sort.unsorted())
                 .reduce(new long[] {0L, 0L}, (acc, attachment) -> {
                     if (isEligibleAttachment(attachment, settings, provider)) {
                         acc[0]++;
@@ -200,7 +218,15 @@ public class CompressionJobService {
                     }
                     return acc;
                 })
-                .map(acc -> new LibraryCoverage(acc[0], acc[1]));
+                .map(acc -> {
+                    var coverage = new LibraryCoverage(acc[0], acc[1]);
+                    coverageCache.set(new CachedCoverage(cacheKey, coverage, Instant.now()));
+                    return coverage;
+                });
+    }
+
+    public void invalidateLibraryCoverageCache() {
+        coverageCache.set(null);
     }
 
     public Mono<Resolution> resolveConfiguration() {
@@ -252,6 +278,7 @@ public class CompressionJobService {
         }
         activeDisposables.clear();
         inFlight.clear();
+        coverageCache.set(null);
         clearHaltState();
     }
 
@@ -356,12 +383,44 @@ public class CompressionJobService {
     }
 
     private Mono<Void> recoverInterrupted() {
-        return settingsService
+        var recoverJobs = settingsService
                 .getSettings()
                 .doOnNext(this::applySettings)
                 .flatMapMany(settings -> recordStore
                         .listByStatuses(EnumSet.of(CompressionStatus.QUEUED, CompressionStatus.RUNNING))
                         .concatMap(record -> resumeRecord(record, settings)))
+                .then();
+        return recoverJobs.then(Mono.defer(this::reconcileMissingBackups));
+    }
+
+    Mono<Void> reconcileMissingBackups() {
+        return recordStore
+                .listBackups()
+                .flatMap(
+                        record -> {
+                            var recordName = record.getMetadata() == null
+                                    ? null
+                                    : record.getMetadata().getName();
+                            var backupFile = record.getSpec() == null
+                                    ? null
+                                    : record.getSpec().getBackupFileName();
+                            if (!StringUtils.hasText(recordName) || !StringUtils.hasText(backupFile)) {
+                                return Mono.empty();
+                            }
+                            return originalBackupStore
+                                    .exists(backupFile)
+                                    .filter(exists -> !exists)
+                                    .flatMap(ignored -> {
+                                        log.info(
+                                                "Clearing stale recycle bin metadata on record {} because backup file is missing",
+                                                recordName);
+                                        return recordStore
+                                                .clearBackup(recordName)
+                                                .onErrorResume(error -> Mono.empty())
+                                                .then();
+                                    });
+                        },
+                        BATCH_ENQUEUE_CONCURRENCY)
                 .then();
     }
 
@@ -520,9 +579,16 @@ public class CompressionJobService {
         running.decrementAndGet();
         inFlight.remove(key);
         activeDisposables.remove(swap);
+        invalidateLibraryCoverageCache();
         if (enabled && haltState.get() == null) {
             pump();
         }
+    }
+
+    private static ListOptions activeAttachmentOptions() {
+        return ListOptions.builder()
+                .fieldQuery(isNull("metadata.deletionTimestamp"))
+                .build();
     }
 
     private void applySettings(TinyImageSettings settings) {
@@ -545,6 +611,10 @@ public class CompressionJobService {
     public record LibraryCoverage(long eligibleCount, long unprocessedCount) {}
 
     public record QueueHaltState(String code, String message) {}
+
+    private record CoverageCacheKey(String providerId, Set<String> enabledMediaTypes, long minFileSizeBytes) {}
+
+    private record CachedCoverage(CoverageCacheKey key, LibraryCoverage coverage, Instant computedAt) {}
 
     private record QueuedJob(
             String key,

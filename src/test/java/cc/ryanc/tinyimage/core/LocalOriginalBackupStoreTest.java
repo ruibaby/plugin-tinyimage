@@ -48,11 +48,14 @@ class LocalOriginalBackupStoreTest {
         assertThat(resolved).isNotNull();
         assertThat(resolved).startsWith(pluginsRoot.resolve("tinyimage/trash").toRealPath());
         assertThat(Files.readString(resolved)).isEqualTo("original-bytes");
+        assertThat(store.exists(stored.fileName()).block()).isTrue();
 
         var stored2 = store.save("rec-2", source).block();
         assertThat(stored2).isNotNull();
 
         store.delete(stored.fileName()).block();
+        assertThat(store.exists(stored.fileName()).block()).isFalse();
+        assertThat(store.exists("../secret.txt").block()).isFalse();
         assertThatThrownBy(() -> store.resolveReadableBackup(stored.fileName()).block())
                 .isInstanceOfSatisfying(
                         CompressionException.class,

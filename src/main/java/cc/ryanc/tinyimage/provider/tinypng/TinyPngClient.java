@@ -2,8 +2,6 @@ package cc.ryanc.tinyimage.provider.tinypng;
 
 import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
 import cc.ryanc.tinyimage.provider.CompressionException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.channel.ChannelOption;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -38,6 +36,8 @@ import org.springframework.web.reactive.function.client.WebClientRequestExceptio
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.netty.http.client.HttpClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @Slf4j
 @Component
@@ -53,7 +53,7 @@ public class TinyPngClient {
 
     private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(120);
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
 
     private final URI baseUri;
 
@@ -248,7 +248,7 @@ public class TinyPngClient {
 
     private UploadResponse parseUploadResponse(String body, String locationHeader, HttpHeaders headers) {
         try {
-            JsonNode root = OBJECT_MAPPER.readTree(body);
+            JsonNode root = JSON_MAPPER.readTree(body);
             var input = root.path("input");
             var output = root.path("output");
             var inputSize = requiredLong(input, "size");
@@ -292,7 +292,7 @@ public class TinyPngClient {
             root.put("preserve", preserve);
         }
         try {
-            return OBJECT_MAPPER.writeValueAsString(root);
+            return JSON_MAPPER.writeValueAsString(root);
         } catch (Exception error) {
             throw new CompressionException(
                     CompressionErrorCodes.UNKNOWN,
@@ -388,8 +388,8 @@ public class TinyPngClient {
             return "";
         }
         try {
-            JsonNode root = OBJECT_MAPPER.readTree(body);
-            return root.path("message").asText("");
+            JsonNode root = JSON_MAPPER.readTree(body);
+            return root.path("message").asString("");
         } catch (Exception ignored) {
             return "";
         }
@@ -488,10 +488,10 @@ public class TinyPngClient {
 
     private static String optionalText(JsonNode node, String field) {
         var value = node.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             return null;
         }
-        var text = value.asText().trim();
+        var text = value.asString().trim();
         return text.isEmpty() ? null : text;
     }
 

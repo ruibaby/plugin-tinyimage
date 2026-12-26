@@ -5,8 +5,13 @@ import { markRaw } from 'vue'
 import type { Ref } from 'vue'
 import AttachmentBatchCompressOperation from './components/AttachmentBatchCompressOperation.vue'
 import AttachmentCompressOperation from './components/AttachmentCompressOperation.vue'
+import AttachmentViewCompressionOperation from './components/AttachmentViewCompressionOperation.vue'
 import './styles/tinyimage.css'
-import { isCompressibleAttachment, isRetryableAttachment } from './utils/tinyimage'
+import {
+  attachmentTinyImageStatus,
+  isCompressibleAttachment,
+  isRetryableAttachment,
+} from './utils/tinyimage'
 
 export default definePlugin({
   components: {},
@@ -33,6 +38,7 @@ export default definePlugin({
   ],
   extensionPoints: {
     'attachment:list-item:operation:create': (attachment: Ref<Attachment>) => {
+      const status = attachmentTinyImageStatus(attachment.value)
       return [
         {
           priority: 15,
@@ -43,6 +49,16 @@ export default definePlugin({
           label: isRetryableAttachment(attachment.value) ? '重新压缩' : '压缩图片',
           hidden: !isCompressibleAttachment(attachment.value),
           permissions: ['plugin:tinyimage:manage'],
+        },
+        {
+          priority: 16,
+          component: markRaw(AttachmentViewCompressionOperation),
+          props: {
+            attachment,
+          },
+          label: '查看压缩记录',
+          hidden: status !== 'compressed',
+          permissions: ['plugin:tinyimage:view'],
         },
       ]
     },

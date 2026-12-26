@@ -15,6 +15,8 @@ public interface OriginalBackupStore {
 
     Mono<Path> resolveReadableBackup(String backupFileName);
 
+    Mono<Boolean> exists(@Nullable String backupFileName);
+
     Mono<Void> delete(@Nullable String backupFileName);
 
     Mono<Void> deleteAll();

@@ -41,10 +41,11 @@ import {
 import { utils } from '@halo-dev/ui-shared'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 type ActiveView = 'records' | 'trash'
 
+const route = useRoute()
 const router = useRouter()
 const queryClient = useQueryClient()
 
@@ -52,10 +53,10 @@ const canManage = computed(() => utils.permission.has(['plugin:tinyimage:manage'
 const canViewAttachments = computed(() => utils.permission.has(['system:attachments:view']))
 const canViewPluginSettings = computed(() => utils.permission.has(['system:plugins:view']))
 
-const activeView = ref<ActiveView>('records')
+const activeView = ref<ActiveView>(route.query.view === 'trash' ? 'trash' : 'records')
 
 const statusFilter = ref<RecordStatusFilter>('all')
-const keyword = ref('')
+const keyword = ref(typeof route.query.keyword === 'string' ? route.query.keyword : '')
 const page = ref(1)
 const size = ref(20)
 
@@ -71,6 +72,8 @@ const retryingAllFailed = ref(false)
 const retryingAttachment = ref<string | null>(null)
 const restoringRecord = ref<string | null>(null)
 const deletingRecord = ref<string | null>(null)
+const batchRestoring = ref(false)
+const batchDeleting = ref(false)
 const emptyingTrash = ref(false)
 
 const {
@@ -403,11 +406,93 @@ const handleRestoreOne = (record: CompressionRecordView) => {
   const name = record.displayName || record.attachmentName || '该图片'
   Dialog.warning({
     title: '确认恢复原图？',
-    description: `将使用回收站中保存的原图覆盖当前压缩文件「${name}」，并恢复附件原始大小与缩略图。恢复后该原图备份会从回收站移除。`,
+    description: `将使用回收站中保存的原图覆盖当前压缩文件「${name}」，并恢复附件原始大小与缩略图。恢复后该原图备份会从回收站移除，附件将回到未压缩状态。`,
     confirmText: '确认恢复',
     cancelText: '取消',
     uniqueId: `tinyimage-restore-${record.recordName}`,
     onConfirm: () => executeRestoreOne(record),
+  })
+}
+
+const executeRestoreBatch = async (recordNames: string[]) => {
+  if (batchRestoring.value || recordNames.length === 0) {
+    return
+  }
+  batchRestoring.value = true
+  try {
+    const result = await restoreTinyImageBackups(recordNames)
+    if (result.succeeded > 0) {
+      const extras: string[] = []
+      if (result.notFound > 0) extras.push(`${result.notFound} 张不存在`)
+      if (result.skipped > 0) extras.push(`${result.skipped} 张已跳过`)
+      if (result.failed > 0) extras.push(`${result.failed} 张失败`)
+      const suffix = extras.length > 0 ? `（另有 ${extras.join('、')}）` : ''
+      Toast.success(`已批量恢复 ${result.succeeded} 张原图${suffix}`)
+    } else if (result.failed > 0) {
+      Toast.error(result.lastError || '批量恢复原图失败')
+    } else {
+      Toast.info('没有可恢复的原图备份')
+    }
+    await Promise.all([
+      invalidateAll(),
+      queryClient.invalidateQueries({ queryKey: ['attachments'] }),
+    ])
+  } catch (error) {
+    Toast.error(getApiErrorMessage(error, '批量恢复原图失败'))
+  } finally {
+    batchRestoring.value = false
+  }
+}
+
+const handleRestoreBatch = (recordNames: string[]) => {
+  if (batchRestoring.value || recordNames.length === 0) {
+    return
+  }
+  Dialog.warning({
+    title: `确认批量恢复 ${recordNames.length} 张原图？`,
+    description: `将使用回收站中保存的原图覆盖所选的 ${recordNames.length} 个附件并恢复原始大小与缩略图。恢复后这些原图备份会从回收站移除，附件将回到未压缩状态。`,
+    confirmText: '确认批量恢复',
+    cancelText: '取消',
+    uniqueId: 'tinyimage-restore-batch',
+    onConfirm: () => executeRestoreBatch(recordNames),
+  })
+}
+
+const executeDeleteBackupBatch = async (recordNames: string[]) => {
+  if (batchDeleting.value || recordNames.length === 0) {
+    return
+  }
+  batchDeleting.value = true
+  try {
+    const result = await deleteTinyImageBackups(recordNames)
+    if (result.succeeded > 0) {
+      Toast.success(
+        result.bytes > 0
+          ? `已删除 ${result.succeeded} 张原图备份，释放 ${formatBytes(result.bytes)}`
+          : `已删除 ${result.succeeded} 张原图备份`,
+      )
+    } else {
+      Toast.info('所选备份已不存在')
+    }
+    await invalidateAll()
+  } catch (error) {
+    Toast.error(getApiErrorMessage(error, '批量删除备份失败'))
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
+const handleDeleteBackupBatch = (recordNames: string[]) => {
+  if (batchDeleting.value || recordNames.length === 0) {
+    return
+  }
+  Dialog.warning({
+    title: `确认批量删除 ${recordNames.length} 张原图备份？`,
+    description: `仅删除回收站中所选的 ${recordNames.length} 张原图备份以释放空间，不影响当前附件与压缩记录，删除后无法再恢复原图。`,
+    confirmText: '确认批量删除',
+    cancelText: '取消',
+    uniqueId: 'tinyimage-delete-backup-batch',
+    onConfirm: () => executeDeleteBackupBatch(recordNames),
   })
 }
 
@@ -686,12 +771,16 @@ const handleEmptyTrash = () => {
           :can-view-plugin-settings="canViewPluginSettings"
           :restoring-record="restoringRecord"
           :deleting-record="deletingRecord"
+          :batch-restoring="batchRestoring"
+          :batch-deleting="batchDeleting"
           :emptying-trash="emptyingTrash"
           @update:keyword="handleTrashKeywordChange"
           @update:page="(value: number) => (trashPage = value)"
           @update:size="handleTrashPageSizeChange"
           @restore-one="handleRestoreOne"
           @delete-one="handleDeleteBackupOne"
+          @restore-batch="handleRestoreBatch"
+          @delete-batch="handleDeleteBackupBatch"
           @empty-trash="handleEmptyTrash"
           @open-settings="openSettings"
           @refresh="handleRefresh"

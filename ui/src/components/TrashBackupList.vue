@@ -38,6 +38,8 @@ const props = defineProps<{
   canViewPluginSettings: boolean
   restoringRecord: string | null
   deletingRecord: string | null
+  batchRestoring: boolean
+  batchDeleting: boolean
   emptyingTrash: boolean
 }>()
 
@@ -47,13 +49,36 @@ const emit = defineEmits<{
   'update:size': [value: number]
   restoreOne: [record: CompressionRecordView]
   deleteOne: [record: CompressionRecordView]
+  restoreBatch: [recordNames: string[]]
+  deleteBatch: [recordNames: string[]]
   emptyTrash: []
   openSettings: []
   refresh: []
 }>()
 
 const localKeyword = ref(props.keyword)
+const selectedNames = ref<string[]>([])
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+const items = computed(() => props.trashPage?.items ?? [])
+const total = computed(() => props.trashPage?.total ?? 0)
+const isFiltered = computed(() => props.keyword.trim().length > 0)
+
+const selectableNames = computed(() =>
+  items.value
+    .map((item) => item.recordName)
+    .filter((name): name is string => typeof name === 'string' && name.length > 0),
+)
+
+const isAllSelected = computed(
+  () =>
+    selectableNames.value.length > 0 &&
+    selectableNames.value.every((name) => selectedNames.value.includes(name)),
+)
+
+const isBusy = computed(
+  () => props.batchRestoring || props.batchDeleting || props.emptyingTrash,
+)
 
 watch(
   () => props.keyword,
@@ -63,6 +88,27 @@ watch(
     }
   },
 )
+
+watch(selectableNames, (validNames) => {
+  const validSet = new Set(validNames)
+  selectedNames.value = selectedNames.value.filter((name) => validSet.has(name))
+})
+
+const toggleSelectAll = (event: Event) => {
+  const checked = (event.target as HTMLInputElement).checked
+  selectedNames.value = checked ? [...selectableNames.value] : []
+}
+
+const toggleSelectOne = (recordName: string, event: Event) => {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked) {
+    if (!selectedNames.value.includes(recordName)) {
+      selectedNames.value = [...selectedNames.value, recordName]
+    }
+  } else {
+    selectedNames.value = selectedNames.value.filter((name) => name !== recordName)
+  }
+}
 
 const handleKeywordInput = (event: Event) => {
   const value = (event.target as HTMLInputElement).value
@@ -91,10 +137,6 @@ onBeforeUnmount(() => {
   }
 })
 
-const items = computed(() => props.trashPage?.items ?? [])
-const total = computed(() => props.trashPage?.total ?? 0)
-const isFiltered = computed(() => props.keyword.trim().length > 0)
-
 const backupTime = (record: CompressionRecordView) =>
   record.backupCreatedAt || record.finishedAt || null
 
@@ -112,7 +154,23 @@ const attachmentRoute = (record: CompressionRecordView) => ({
     <template #toolbar>
       <div class="ti-toolbar">
         <div class="ti-trash-summary">
-          <template v-if="stats.backupCount > 0">
+          <label
+            v-if="canManage && selectableNames.length > 0"
+            class="ti-trash-select-all"
+          >
+            <input
+              type="checkbox"
+              class="ti-checkbox"
+              :checked="isAllSelected"
+              :disabled="isBusy"
+              aria-label="全选当前页备份"
+              @change="toggleSelectAll"
+            />
+          </label>
+          <template v-if="selectedNames.length > 0">
+            <span>已选 <strong>{{ selectedNames.length }}</strong> 项</span>
+          </template>
+          <template v-else-if="stats.backupCount > 0">
             <span>
               当前保留 <strong>{{ stats.backupCount }}</strong> 张原图备份，共占用
               <strong>{{ formatBytes(stats.backupTotalBytes) }}</strong>
@@ -128,6 +186,30 @@ const attachmentRoute = (record: CompressionRecordView) => ({
         </div>
 
         <div class="ti-toolbar__right">
+          <template v-if="canManage && selectedNames.length > 0">
+            <VButton
+              size="sm"
+              :loading="batchRestoring"
+              :disabled="batchDeleting || emptyingTrash"
+              @click="emit('restoreBatch', [...selectedNames])"
+            >
+              <template #icon>
+                <IconHistoryLine />
+              </template>
+              批量恢复 ({{ selectedNames.length }})
+            </VButton>
+            <VButton
+              size="sm"
+              color="danger"
+              variant="soft"
+              :loading="batchDeleting"
+              :disabled="batchRestoring || emptyingTrash"
+              @click="emit('deleteBatch', [...selectedNames])"
+            >
+              批量删除 ({{ selectedNames.length }})
+            </VButton>
+          </template>
+
           <div class="ti-search">
             <IconSearch class="ti-search__icon" aria-hidden="true" />
             <input
@@ -155,6 +237,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
             color="danger"
             variant="soft"
             :loading="emptyingTrash"
+            :disabled="batchRestoring || batchDeleting"
             @click="emit('emptyTrash')"
           >
             <template #icon>
@@ -211,6 +294,15 @@ const attachmentRoute = (record: CompressionRecordView) => ({
         class="ti-record ti-record--trash"
       >
         <div class="ti-record__main">
+          <input
+            v-if="canManage && record.recordName"
+            type="checkbox"
+            class="ti-checkbox"
+            :checked="selectedNames.includes(record.recordName)"
+            :disabled="isBusy"
+            :aria-label="`选择 ${record.displayName || record.attachmentName || '备份'}`"
+            @change="toggleSelectOne(record.recordName, $event)"
+          />
           <span class="ti-record__type">{{ mediaTypeLabel(record.mediaType) }}</span>
           <div class="ti-record__info">
             <RouterLink
@@ -244,7 +336,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
             <VButton
               size="xs"
               :loading="restoringRecord === record.recordName"
-              :disabled="deletingRecord === record.recordName || emptyingTrash"
+              :disabled="deletingRecord === record.recordName || isBusy"
               @click="emit('restoreOne', record)"
             >
               <template #icon>
@@ -257,7 +349,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
               color="danger"
               variant="ghost"
               :loading="deletingRecord === record.recordName"
-              :disabled="restoringRecord === record.recordName || emptyingTrash"
+              :disabled="restoringRecord === record.recordName || isBusy"
               @click="emit('deleteOne', record)"
             >
               删除备份

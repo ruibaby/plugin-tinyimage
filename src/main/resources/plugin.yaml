@@ -10,15 +10,15 @@ spec:
   requires: ">=2.28.0"
   author:
     name: ryanwang
-    website: https://github.com/ryanwang
+    website: https://github.com/ruibaby
   logo: logo.png
   settingName: tinyimage-settings
   configMapName: tinyimage-configmap
-  homepage: https://github.com/ryanwang/tinyimage#readme
-  repo: https://github.com/ryanwang/tinyimage
-  issues: https://github.com/ryanwang/tinyimage/issues
+  homepage: https://github.com/ruibaby/plugin-tinyimage#readme
+  repo: https://github.com/ruibaby/plugin-tinyimage
+  issues: https://github.com/ruibaby/plugin-tinyimage/issues
   displayName: "TinyImage"
-  description: "为附件库提供 TinyPNG 图片压缩、上传后自动压缩与压缩统计"
+  description: "为附件库提供可扩展的图片压缩、上传后自动压缩、原图回收站恢复与压缩统计"
   license:
     - name: "GPL-3.0"
-      url: "https://github.com/ryanwang/tinyimage/blob/main/LICENSE"
+      url: "https://github.com/ruibaby/plugin-tinyimage/blob/main/LICENSE"

@@ -17,6 +17,8 @@ import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.http.MediaType;
@@ -37,6 +39,9 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
     private static final String TAG = "console.api.tinyimage.halo.run/v1alpha1/TinyImage";
 
     private static final int MAX_ATTACHMENT_NAMES = 500;
+
+    private static final Set<String> VALID_RECORD_STATUSES =
+            Set.of("all", "compressed", "skipped", "restored", "failed", "queued", "running", "processing");
 
     private final TinyImageStatsService statsService;
 
@@ -198,6 +203,13 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
             return Mono.error(new ServerWebInputException("分页参数无效"));
         }
         var status = request.queryParam("status").orElse(null);
+        if (status != null && !status.isBlank()) {
+            var normalized = status.trim().toLowerCase(Locale.ROOT);
+            if (!VALID_RECORD_STATUSES.contains(normalized)) {
+                return Mono.error(new ServerWebInputException("status 参数无效"));
+            }
+            status = "all".equals(normalized) ? null : normalized;
+        }
         var provider = request.queryParam("provider").orElse(null);
         var keyword = request.queryParam("keyword").orElse(null);
         return statsService
