@@ -2,17 +2,38 @@ package cc.ryanc.tinyimage.provider;
 
 import java.util.Locale;
 import java.util.Set;
+import org.pf4j.ExtensionPoint;
 import reactor.core.publisher.Mono;
 
-public interface CompressionProvider {
+public interface CompressionProvider extends ExtensionPoint {
 
     String id();
 
     String displayName();
 
-    Set<String> supportedMediaTypes();
+    String settingGroup();
+
+    ProviderCapabilities capabilities();
+
+    Mono<ProviderHealth> checkConfiguration();
 
     Mono<CompressionResult> compress(CompressionRequest request);
+
+    default Mono<ConnectionTestResult> testConnection() {
+        return Mono.just(ConnectionTestResult.unsupported(id(), displayName()));
+    }
+
+    default Mono<Integer> monthlyQuotaLimit() {
+        return Mono.empty();
+    }
+
+    default Set<String> supportedMediaTypes() {
+        return capabilities().supportedMediaTypes();
+    }
+
+    default long maxInputSizeBytes() {
+        return capabilities().maxInputSizeBytes();
+    }
 
     default boolean supports(String mediaType) {
         return mediaType != null && supportedMediaTypes().contains(normalizeMediaType(mediaType));

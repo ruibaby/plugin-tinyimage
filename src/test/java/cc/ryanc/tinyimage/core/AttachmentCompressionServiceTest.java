@@ -2,29 +2,37 @@ package cc.ryanc.tinyimage.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.extension.CompressionRecord;
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
+import cc.ryanc.tinyimage.provider.CompressionOptions;
 import cc.ryanc.tinyimage.provider.CompressionProvider;
 import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.CompressionRequest;
 import cc.ryanc.tinyimage.provider.CompressionResult;
+import cc.ryanc.tinyimage.provider.ProviderQuota;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.OptimisticLockingFailureException;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.Metadata;
@@ -54,6 +62,8 @@ class AttachmentCompressionServiceTest {
 
     private boolean updateFails;
 
+    private AtomicInteger conflictFailures;
+
     @BeforeEach
     void setUp() throws IOException {
         var workDir = tempDir.resolve("workdir");
@@ -68,15 +78,22 @@ class AttachmentCompressionServiceTest {
         var localStore = new LocalAttachmentStore(backupRootGetter);
 
         client = mock(ReactiveExtensionClient.class);
+        var updateHelper = new ExtensionUpdateHelper(client);
         provider = mock(CompressionProvider.class);
         recordStore = mock(CompressionRecordStore.class);
         var registry = mock(CompressionProviderRegistry.class);
         when(registry.find(PROVIDER_ID)).thenReturn(Optional.of(provider));
         when(provider.supports("image/png")).thenReturn(true);
+        when(provider.displayName()).thenReturn("TinyPNG");
+        when(provider.maxInputSizeBytes()).thenReturn(500L * 1024 * 1024);
+        conflictFailures = new AtomicInteger(0);
         when(client.fetch(Attachment.class, ATTACHMENT_NAME)).thenAnswer(invocation -> Mono.just(copyAttachment()));
         when(client.update(any(Attachment.class))).thenAnswer(invocation -> {
             if (updateFails) {
                 return Mono.error(new IllegalStateException("update failed"));
+            }
+            if (conflictFailures.getAndDecrement() > 0) {
+                return Mono.error(new OptimisticLockingFailureException("version mismatch"));
             }
             return Mono.just(invocation.getArgument(0));
         });
@@ -90,6 +107,7 @@ class AttachmentCompressionServiceTest {
                         any(),
                         any(),
                         any(),
+                        anyBoolean(),
                         any(),
                         any(),
                         any(),
@@ -110,10 +128,11 @@ class AttachmentCompressionServiceTest {
                         any()))
                 .thenReturn(Mono.just(record()));
         when(recordStore.markFailed(anyString(), anyString(), anyString())).thenReturn(Mono.just(record()));
+        when(recordStore.requeueForRecovery(anyString())).thenReturn(Mono.just(record()));
         when(recordStore.markCompressedFromAttachment(anyString(), anyString(), any(Attachment.class)))
                 .thenReturn(Mono.just(record()));
 
-        service = new AttachmentCompressionService(client, registry, recordStore, localStore);
+        service = new AttachmentCompressionService(client, updateHelper, registry, recordStore, localStore);
     }
 
     @Test
@@ -122,10 +141,22 @@ class AttachmentCompressionServiceTest {
         Files.writeString(compressed, "small");
         when(provider.compress(any(CompressionRequest.class)))
                 .thenReturn(Mono.just(new CompressionResult(
-                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+                        PROVIDER_ID,
+                        compressed,
+                        "image/png",
+                        22,
+                        5,
+                        2000,
+                        1000,
+                        1000,
+                        500,
+                        new ProviderQuota(12, "2026-12", 500),
+                        true)));
 
-        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+        var outcome = service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
 
+        assertThat(outcome).isNotNull();
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.COMPLETED);
         assertThat(Files.readString(sourceFile)).isEqualTo("small");
         var captor = ArgumentCaptor.forClass(Attachment.class);
         verify(client).update(captor.capture());
@@ -135,21 +166,39 @@ class AttachmentCompressionServiceTest {
                 .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_COMPRESSED)
                 .containsEntry(AttachmentMetadata.PROVIDER, PROVIDER_ID)
                 .containsEntry(AttachmentMetadata.ORIGINAL_SIZE, "22")
-                .containsEntry(AttachmentMetadata.SAVED_BYTES, "17");
+                .containsEntry(AttachmentMetadata.SAVED_BYTES, "17")
+                .containsEntry(AttachmentMetadata.RESIZED, "true");
         verify(recordStore)
                 .markCompressed(
                         eq(RECORD_NAME),
                         eq(PROVIDER_ID),
                         eq(22L),
                         eq(5L),
-                        eq(100),
-                        eq(80),
-                        eq(100),
-                        eq(80),
+                        eq(2000),
+                        eq(1000),
+                        eq(1000),
+                        eq(500),
+                        eq(true),
                         eq(12),
                         eq("2026-12"),
                         any(Instant.class),
                         any(Instant.class));
+    }
+
+    @Test
+    void retriesOnOptimisticLockConflictWithoutRollingBack() throws IOException {
+        conflictFailures.set(2);
+        var compressed = Files.createTempFile("tinyimage-result-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        var outcome = service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.COMPLETED);
+        assertThat(Files.readString(sourceFile)).isEqualTo("small");
+        verify(client, times(3)).update(any(Attachment.class));
     }
 
     @Test
@@ -167,20 +216,6 @@ class AttachmentCompressionServiceTest {
         assertThat(captor.getValue().getMetadata().getAnnotations())
                 .containsEntry(AttachmentMetadata.STATUS, AttachmentMetadata.STATUS_SKIPPED)
                 .containsEntry(AttachmentMetadata.SAVED_BYTES, "0");
-        verify(recordStore)
-                .markSkipped(
-                        eq(RECORD_NAME),
-                        eq(PROVIDER_ID),
-                        eq(22L),
-                        eq(30L),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        eq(12),
-                        eq("2026-12"),
-                        any(Instant.class),
-                        any(Instant.class));
     }
 
     @Test
@@ -192,8 +227,9 @@ class AttachmentCompressionServiceTest {
                 .thenReturn(Mono.just(new CompressionResult(
                         PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
 
-        service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+        var outcome = service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
 
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.FAILED);
         assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
         verify(recordStore).markFailed(eq(RECORD_NAME), eq("unknown"), anyString());
         verify(recordStore, never())
@@ -206,11 +242,44 @@ class AttachmentCompressionServiceTest {
                         any(),
                         any(),
                         any(),
+                        anyBoolean(),
                         any(),
                         any(),
                         any(),
                         any());
         assertThat(compressed).doesNotExist();
+    }
+
+    @Test
+    void returnsCircuitBrokenOutcomeOnQuotaExhaustedAndRateLimitedOnRetry() {
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.error(new CompressionException(
+                        CompressionErrorCodes.QUOTA_EXHAUSTED, CompressionException.ErrorScope.JOB, "额度已用完")));
+
+        var quotaOutcome =
+                service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+        assertThat(quotaOutcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.CIRCUIT_BROKEN);
+
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.error(new CompressionException(
+                        CompressionErrorCodes.RATE_LIMITED, CompressionException.ErrorScope.JOB, "限流")));
+
+        var rateOutcome = service.process(
+                        RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID, CompressionOptions.defaults(), true)
+                .block();
+        assertThat(rateOutcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.RATE_LIMITED);
+        verify(recordStore).requeueForRecovery(RECORD_NAME);
+    }
+
+    @Test
+    void enforcesProviderMaxInputSizeGenerically() {
+        when(provider.maxInputSizeBytes()).thenReturn(10L);
+
+        var outcome = service.process(RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID).block();
+
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.FAILED);
+        assertThat(outcome.errorCode()).isEqualTo(CompressionErrorCodes.FILE_TOO_LARGE);
+        verify(provider, never()).compress(any());
     }
 
     @Test

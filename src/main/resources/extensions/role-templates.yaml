@@ -7,12 +7,12 @@ metadata:
   annotations:
     rbac.authorization.halo.run/module: "图片压缩"
     rbac.authorization.halo.run/display-name: "查看压缩数据"
-    rbac.authorization.halo.run/description: "查看图片压缩统计与最近记录"
+    rbac.authorization.halo.run/description: "查看图片压缩统计与压缩记录"
     rbac.authorization.halo.run/ui-permissions: |
       ["plugin:tinyimage:view"]
 rules:
   - apiGroups: ["console.api.tinyimage.halo.run"]
-    resources: ["stats"]
+    resources: ["stats", "records"]
     verbs: ["get", "list"]
 ---
 apiVersion: v1alpha1
@@ -26,10 +26,10 @@ metadata:
       ["role-template-tinyimage-view", "role-template-view-attachments"]
     rbac.authorization.halo.run/module: "图片压缩"
     rbac.authorization.halo.run/display-name: "管理图片压缩"
-    rbac.authorization.halo.run/description: "扫描、压缩和重试附件图片"
+    rbac.authorization.halo.run/description: "扫描、压缩、重试、取消任务及测试平台连接"
     rbac.authorization.halo.run/ui-permissions: |
       ["plugin:tinyimage:view", "plugin:tinyimage:manage"]
 rules:
   - apiGroups: ["console.api.tinyimage.halo.run"]
-    resources: ["attachments/compress"]
+    resources: ["attachments/compress", "jobs/cancel", "providers/test"]
     verbs: ["create"]

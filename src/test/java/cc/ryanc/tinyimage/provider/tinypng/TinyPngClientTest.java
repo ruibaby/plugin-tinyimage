@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +47,8 @@ class TinyPngClientTest {
     private final AtomicReference<String> downloadAuthorization = new AtomicReference<>();
 
     private final AtomicReference<byte[]> uploadBody = new AtomicReference<>();
+
+    private final AtomicReference<String> transformBody = new AtomicReference<>();
 
     private Path sourceFile;
 
@@ -92,6 +95,67 @@ class TinyPngClientTest {
         assertThat(Files.readAllBytes(downloaded)).containsExactly(1, 2, 3, 4, 5, 6, 7);
         assertThat(downloadAuthorization.get()).isEqualTo(basicAuth("api", API_KEY));
         Files.deleteIfExists(downloaded);
+    }
+
+    @Test
+    void validatesApiKeyWithoutConsumingQuota() {
+        var client = new TinyPngClient(baseUri);
+        uploadResponse.set(StubResponse.json(
+                400,
+                "{\"error\":\"InputMissing\",\"message\":\"Input file is empty\"}",
+                Map.of("Compression-Count", "37")));
+
+        var ok = client.validate(API_KEY).block();
+        assertThat(ok).isNotNull();
+        assertThat(ok.valid()).isTrue();
+        assertThat(ok.code()).isEqualTo("ok");
+        assertThat(ok.usageCount()).isEqualTo(37);
+
+        uploadResponse.set(StubResponse.json(401, "{\"message\":\"Unauthorized\"}"));
+        var invalid = client.validate(API_KEY).block();
+        assertThat(invalid).isNotNull();
+        assertThat(invalid.valid()).isFalse();
+        assertThat(invalid.code()).isEqualTo(CompressionErrorCodes.INVALID_API_KEY);
+
+        uploadResponse.set(
+                StubResponse.json(429, "{\"message\":\"Monthly limit exceeded\"}", Map.of("Compression-Count", "500")));
+        var quota = client.validate(API_KEY).block();
+        assertThat(quota).isNotNull();
+        assertThat(quota.valid()).isFalse();
+        assertThat(quota.code()).isEqualTo(CompressionErrorCodes.QUOTA_EXHAUSTED);
+        assertThat(quota.usageCount()).isEqualTo(500);
+    }
+
+    @Test
+    void transformsAndDownloadsWithResizeAndPreserveHeaders() throws IOException {
+        var client = new TinyPngClient(baseUri);
+        downloadResponse.set(new StubResponse(
+                200,
+                new byte[] {1, 2, 3, 4, 5},
+                Map.of(
+                        "Content-Type",
+                        "image/jpeg",
+                        "Image-Width",
+                        "800",
+                        "Image-Height",
+                        "600",
+                        "Compression-Count",
+                        "43")));
+
+        var result = client.transformAndDownload(
+                        baseUri.resolve("/output/abc"),
+                        API_KEY,
+                        new TinyPngClient.ResizeSpec("fit", 800, 600),
+                        List.of("copyright", "creation"))
+                .block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.outputSize()).isEqualTo(5);
+        assertThat(result.width()).isEqualTo(800);
+        assertThat(result.height()).isEqualTo(600);
+        assertThat(result.usageCount()).isEqualTo(43);
+        assertThat(transformBody.get()).contains("\"method\":\"fit\"").contains("\"copyright\"");
+        Files.deleteIfExists(result.file());
     }
 
     @Test
@@ -207,6 +271,9 @@ class TinyPngClientTest {
         }
         if (exchange.getRequestURI().getPath().startsWith("/output/")) {
             downloadAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                transformBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            }
             writeResponse(exchange, downloadResponse.get());
             return;
         }

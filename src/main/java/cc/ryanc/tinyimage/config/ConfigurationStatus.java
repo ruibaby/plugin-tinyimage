@@ -11,6 +11,7 @@ public enum ConfigurationStatus {
     SECRET_MISSING("secret_missing"),
     SECRET_INVALID("secret_invalid"),
     SECRET_READ_FAILED("secret_read_failed"),
+    INVALID_CONFIG("invalid_config"),
     PROVIDER_UNAVAILABLE("provider_unavailable");
 
     private final String code;

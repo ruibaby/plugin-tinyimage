@@ -18,6 +18,7 @@ public record CompressionRecordView(
         @Nullable Integer originalHeight,
         @Nullable Integer compressedWidth,
         @Nullable Integer compressedHeight,
+        boolean resized,
         @Nullable Integer usageCount,
         @Nullable String usageMonth,
         @Nullable String errorCode,

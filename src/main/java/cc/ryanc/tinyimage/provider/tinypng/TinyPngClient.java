@@ -13,9 +13,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.FileSystemResource;
@@ -28,6 +31,7 @@ import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.function.BodyInserters;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
@@ -78,6 +82,26 @@ public class TinyPngClient {
                 .build();
     }
 
+    /**
+     * Validates an API key without consuming monthly compression quota by posting an empty body to {@code /shrink}
+     * (matching Tinify official SDK behavior: 400/429/2xx indicate an authenticated key and carry
+     * {@code Compression-Count}; 401 indicates an invalid key).
+     */
+    public Mono<ValidationResponse> validate(String apiKey) {
+        return webClient
+                .post()
+                .uri(shrinkUri)
+                .headers(headers -> headers.setBasicAuth("api", apiKey, StandardCharsets.UTF_8))
+                .exchangeToMono(this::handleValidationResponse)
+                .onErrorMap(
+                        error -> error instanceof WebClientRequestException,
+                        error -> new CompressionException(
+                                CompressionErrorCodes.NETWORK_ERROR,
+                                CompressionException.ErrorScope.JOB,
+                                "无法连接 TinyPNG",
+                                error));
+    }
+
     public Mono<UploadResponse> upload(Path sourceFile, String mediaType, String apiKey) {
         return Mono.defer(() -> {
                     MediaType contentType;
@@ -97,7 +121,7 @@ public class TinyPngClient {
                                 headers.setBasicAuth("api", apiKey, StandardCharsets.UTF_8);
                             })
                             .body(BodyInserters.fromResource(new FileSystemResource(sourceFile)))
-                            .exchangeToMono(response -> handleUploadResponse(response, apiKey));
+                            .exchangeToMono(this::handleUploadResponse);
                 })
                 .onErrorMap(
                         error -> error instanceof WebClientRequestException,
@@ -138,18 +162,88 @@ public class TinyPngClient {
                                 error));
     }
 
-    private Mono<UploadResponse> handleUploadResponse(
-            org.springframework.web.reactive.function.client.ClientResponse response, String apiKey) {
+    public Mono<TransformResponse> transformAndDownload(
+            URI location, String apiKey, @Nullable ResizeSpec resize, List<String> preserve) {
+        return Mono.defer(() -> {
+                    URI target;
+                    String payload;
+                    try {
+                        target = resolveTrustedLocation(location);
+                        payload = buildTransformPayload(resize, preserve);
+                    } catch (CompressionException error) {
+                        return Mono.error(error);
+                    }
+                    return webClient
+                            .post()
+                            .uri(target)
+                            .headers(headers -> {
+                                headers.setContentType(MediaType.APPLICATION_JSON);
+                                headers.setBasicAuth("api", apiKey, StandardCharsets.UTF_8);
+                            })
+                            .bodyValue(payload)
+                            .exchangeToMono(response -> {
+                                if (!response.statusCode().is2xxSuccessful()) {
+                                    return response.bodyToMono(String.class)
+                                            .defaultIfEmpty("")
+                                            .flatMap(body -> Mono.error(mapHttpError(response.statusCode(), body)));
+                                }
+                                var headers = response.headers().asHttpHeaders();
+                                var usageCount = parsePositiveInt(headers.getFirst("Compression-Count"));
+                                var width = parsePositiveInt(headers.getFirst("Image-Width"));
+                                var height = parsePositiveInt(headers.getFirst("Image-Height"));
+                                var contentType = headers.getContentType();
+                                var outputType = contentType == null
+                                        ? null
+                                        : contentType.getType() + "/" + contentType.getSubtype();
+                                return writeResponseToTempFile(response.bodyToFlux(DataBuffer.class), -1L)
+                                        .flatMap(file -> Mono.fromCallable(() -> {
+                                                    long actualSize = Files.size(file);
+                                                    return new TransformResponse(
+                                                            file, actualSize, outputType, width, height, usageCount);
+                                                })
+                                                .subscribeOn(Schedulers.boundedElastic()));
+                            });
+                })
+                .onErrorMap(
+                        error -> error instanceof WebClientRequestException,
+                        error -> new CompressionException(
+                                CompressionErrorCodes.NETWORK_ERROR,
+                                CompressionException.ErrorScope.JOB,
+                                "无法从 TinyPNG 获取处理结果",
+                                error));
+    }
+
+    private Mono<ValidationResponse> handleValidationResponse(ClientResponse response) {
+        var headers = response.headers().asHttpHeaders();
+        var usageCount = parsePositiveInt(headers.getFirst("Compression-Count"));
+        int statusCode = response.statusCode().value();
+        return response.bodyToMono(String.class).defaultIfEmpty("").flatMap(body -> {
+            if (statusCode == 400 || response.statusCode().is2xxSuccessful()) {
+                return Mono.just(new ValidationResponse(true, "ok", "TinyPNG API Key 验证通过", usageCount));
+            }
+            if (statusCode == 401) {
+                return Mono.just(new ValidationResponse(
+                        false, CompressionErrorCodes.INVALID_API_KEY, "TinyPNG API Key 无效", null));
+            }
+            if (statusCode == 429) {
+                var error = mapHttpError(response.statusCode(), body);
+                return Mono.just(new ValidationResponse(false, error.getCode(), error.getMessage(), usageCount));
+            }
+            return Mono.error(mapHttpError(response.statusCode(), body));
+        });
+    }
+
+    private Mono<UploadResponse> handleUploadResponse(ClientResponse response) {
         if (!response.statusCode().is2xxSuccessful()) {
             return response.bodyToMono(String.class)
                     .defaultIfEmpty("")
                     .flatMap(body -> Mono.error(mapHttpError(response.statusCode(), body)));
         }
-        var locationHeader = response.headers().asHttpHeaders().getFirst(HttpHeaders.LOCATION);
+        var headers = response.headers().asHttpHeaders();
+        var locationHeader = headers.getFirst(HttpHeaders.LOCATION);
         return response.bodyToMono(String.class)
                 .defaultIfEmpty("")
-                .map(body -> parseUploadResponse(
-                        body, locationHeader, response.headers().asHttpHeaders()));
+                .map(body -> parseUploadResponse(body, locationHeader, headers));
     }
 
     private UploadResponse parseUploadResponse(String body, String locationHeader, HttpHeaders headers) {
@@ -164,7 +258,7 @@ public class TinyPngClient {
             var outputHeight = requiredInt(output, "height");
             var inputType = optionalText(input, "type");
             var location = parseLocation(locationHeader);
-            var usageCount = parseUsageCount(headers.getFirst("Compression-Count"));
+            var usageCount = parsePositiveInt(headers.getFirst("Compression-Count"));
             return new UploadResponse(
                     inputSize, inputType, outputSize, outputType, outputWidth, outputHeight, location, usageCount);
         } catch (CompressionException error) {
@@ -177,6 +271,33 @@ public class TinyPngClient {
                     CompressionErrorCodes.UPSTREAM_UNAVAILABLE,
                     CompressionException.ErrorScope.JOB,
                     "TinyPNG 返回了无法解析的响应",
+                    error);
+        }
+    }
+
+    private static String buildTransformPayload(@Nullable ResizeSpec resize, List<String> preserve) {
+        var root = new LinkedHashMap<String, Object>();
+        if (resize != null) {
+            var resizeMap = new LinkedHashMap<String, Object>();
+            resizeMap.put("method", resize.method());
+            if (resize.width() != null) {
+                resizeMap.put("width", resize.width());
+            }
+            if (resize.height() != null) {
+                resizeMap.put("height", resize.height());
+            }
+            root.put("resize", resizeMap);
+        }
+        if (preserve != null && !preserve.isEmpty()) {
+            root.put("preserve", preserve);
+        }
+        try {
+            return OBJECT_MAPPER.writeValueAsString(root);
+        } catch (Exception error) {
+            throw new CompressionException(
+                    CompressionErrorCodes.UNKNOWN,
+                    CompressionException.ErrorScope.ATTACHMENT,
+                    "无法构造 TinyPNG 处理参数",
                     error);
         }
     }
@@ -200,6 +321,13 @@ public class TinyPngClient {
 
     private Path verifyDownloadedFile(Path tempFile, long expectedSize) throws IOException {
         long actualSize = Files.size(tempFile);
+        if (actualSize <= 0) {
+            deleteQuietly(tempFile);
+            throw new CompressionException(
+                    CompressionErrorCodes.UPSTREAM_UNAVAILABLE,
+                    CompressionException.ErrorScope.JOB,
+                    "TinyPNG 返回了空的压缩文件");
+        }
         if (expectedSize > 0 && actualSize != expectedSize) {
             deleteQuietly(tempFile);
             throw new CompressionException(
@@ -312,13 +440,14 @@ public class TinyPngClient {
         return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
-    private static Integer parseUsageCount(String value) {
+    @Nullable
+    private static Integer parsePositiveInt(@Nullable String value) {
         if (!StringUtils.hasText(value)) {
             return null;
         }
         try {
-            int count = Integer.parseInt(value.trim());
-            return count >= 0 ? count : null;
+            int parsed = Integer.parseInt(value.trim());
+            return parsed >= 0 ? parsed : null;
         } catch (NumberFormatException error) {
             return null;
         }
@@ -438,13 +567,32 @@ public class TinyPngClient {
         }
     }
 
+    public record ResizeSpec(
+            String method,
+            @Nullable Integer width,
+            @Nullable Integer height) {}
+
     public record UploadResponse(
             long inputSize,
-            String inputType,
+            @Nullable String inputType,
             long outputSize,
             String outputType,
             int outputWidth,
             int outputHeight,
             URI location,
-            Integer usageCount) {}
+            @Nullable Integer usageCount) {}
+
+    public record TransformResponse(
+            Path file,
+            long outputSize,
+            @Nullable String outputType,
+            @Nullable Integer width,
+            @Nullable Integer height,
+            @Nullable Integer usageCount) {}
+
+    public record ValidationResponse(
+            boolean valid,
+            String code,
+            String message,
+            @Nullable Integer usageCount) {}
 }

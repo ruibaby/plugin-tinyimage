@@ -4,7 +4,11 @@ import { Toast, VDropdownItem } from '@halo-dev/components'
 import { useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, unref, type Ref } from 'vue'
 import { compressAttachments, getApiErrorMessage } from '@/api/tinyimage'
-import { enqueueFeedback, watchCompressionCompletion } from '@/utils/tinyimage'
+import {
+  enqueueFeedback,
+  isRetryableAttachment,
+  watchCompressionCompletion,
+} from '@/utils/tinyimage'
 
 defineOptions({ inheritAttrs: false })
 
@@ -15,6 +19,9 @@ const props = defineProps<{
 const queryClient = useQueryClient()
 const loading = ref(false)
 const attachmentValue = computed(() => unref(props.attachment))
+const actionLabel = computed(() =>
+  isRetryableAttachment(attachmentValue.value) ? '重新压缩' : '压缩图片',
+)
 
 const handleCompress = async () => {
   if (loading.value) {
@@ -28,7 +35,10 @@ const handleCompress = async () => {
     const feedback = enqueueFeedback(result)
     Toast[feedback.type](feedback.message)
     if (result.queued > 0) {
-      await queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:records'] }),
+      ])
       watchCompressionCompletion(queryClient)
     }
     await queryClient.invalidateQueries({ queryKey: ['attachments'] })
@@ -43,6 +53,6 @@ const handleCompress = async () => {
 <template>
   <VDropdownItem :disabled="loading" @click="handleCompress">
     <template v-if="loading">正在提交…</template>
-    <slot v-else />
+    <template v-else>{{ actionLabel }}</template>
   </VDropdownItem>
 </template>

@@ -10,8 +10,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Set;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
@@ -20,22 +23,61 @@ import run.halo.app.core.attachment.ThumbnailSize;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.core.extension.attachment.Constant;
 import run.halo.app.infra.BackupRootGetter;
+import run.halo.app.plugin.PluginsRootGetter;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
-public class LocalAttachmentStore {
+public class LocalAttachmentStore implements AttachmentContentStore {
 
+    private static final String WORK_DIR_PROPERTY = "halo.work-dir";
+
+    @Nullable
+    private final Environment environment;
+
+    @Nullable
+    private final PluginsRootGetter pluginsRootGetter;
+
+    @Nullable
     private final BackupRootGetter backupRootGetter;
+
+    @Autowired
+    public LocalAttachmentStore(
+            Environment environment,
+            ObjectProvider<PluginsRootGetter> pluginsRootGetterProvider,
+            ObjectProvider<BackupRootGetter> backupRootGetterProvider) {
+        this.environment = environment;
+        this.pluginsRootGetter = pluginsRootGetterProvider.getIfAvailable();
+        this.backupRootGetter = backupRootGetterProvider.getIfAvailable();
+    }
+
+    LocalAttachmentStore(
+            @Nullable Environment environment,
+            @Nullable PluginsRootGetter pluginsRootGetter,
+            @Nullable BackupRootGetter backupRootGetter) {
+        this.environment = environment;
+        this.pluginsRootGetter = pluginsRootGetter;
+        this.backupRootGetter = backupRootGetter;
+    }
+
+    LocalAttachmentStore(BackupRootGetter backupRootGetter) {
+        this(null, null, backupRootGetter);
+    }
+
+    @Override
+    public boolean supports(Attachment attachment) {
+        return isLocal(attachment);
+    }
 
     public boolean isLocal(Attachment attachment) {
         return StringUtils.hasText(AttachmentMetadata.annotation(attachment, Constant.LOCAL_REL_PATH_ANNO_KEY));
     }
 
-    public Mono<Path> resolve(Attachment attachment) {
+    @Override
+    public Mono<Path> resolveReadableFile(Attachment attachment) {
         return Mono.fromCallable(() -> resolveBlocking(attachment)).subscribeOn(Schedulers.boundedElastic());
     }
 
+    @Override
     public Path resolveBlocking(Attachment attachment) {
         var relativePath = AttachmentMetadata.annotation(attachment, Constant.LOCAL_REL_PATH_ANNO_KEY);
         if (!StringUtils.hasText(relativePath)) {
@@ -48,21 +90,21 @@ public class LocalAttachmentStore {
         try {
             relative = Path.of(relativePath);
         } catch (RuntimeException error) {
-            throw unsafePath(attachment);
+            throw unsafePath();
         }
         if (relative.isAbsolute()) {
-            throw unsafePath(attachment);
+            throw unsafePath();
         }
         Path root = attachmentsRoot();
         Path candidate = root.resolve(relative).normalize();
         if (!candidate.startsWith(root)) {
-            throw unsafePath(attachment);
+            throw unsafePath();
         }
         try {
             Path realRoot = root.toRealPath();
             Path realCandidate = candidate.toRealPath();
             if (!realCandidate.startsWith(realRoot) || !Files.isRegularFile(realCandidate)) {
-                throw unsafePath(attachment);
+                throw unsafePath();
             }
             return realCandidate;
         } catch (NoSuchFileException error) {
@@ -77,7 +119,12 @@ public class LocalAttachmentStore {
         }
     }
 
-    public Path createBackup(Path target) {
+    @Override
+    public Mono<Path> createBackup(Path target) {
+        return Mono.fromCallable(() -> createBackupBlocking(target)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public Path createBackupBlocking(Path target) {
         Path backup = null;
         try {
             backup = Files.createTempFile(target.getParent(), ".tinyimage-backup-", ".tmp");
@@ -93,7 +140,14 @@ public class LocalAttachmentStore {
         }
     }
 
-    public void install(Path target, Path compressedFile) {
+    @Override
+    public Mono<Void> replaceFile(Path target, Path replacement) {
+        return Mono.fromRunnable(() -> installBlocking(target, replacement))
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
+    }
+
+    public void installBlocking(Path target, Path compressedFile) {
         Path temp = null;
         try {
             temp = Files.createTempFile(target.getParent(), ".tinyimage-new-", ".tmp");
@@ -108,7 +162,14 @@ public class LocalAttachmentStore {
         }
     }
 
-    public void restore(Path target, Path backup) {
+    @Override
+    public Mono<Void> restoreBackup(Path target, Path backup) {
+        return Mono.fromRunnable(() -> restoreBlocking(target, backup))
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
+    }
+
+    public void restoreBlocking(Path target, @Nullable Path backup) {
         if (backup == null || !Files.exists(backup)) {
             return;
         }
@@ -118,6 +179,13 @@ public class LocalAttachmentStore {
             log.error("Failed to restore original attachment file from backup");
             throw fileIo("无法恢复附件原文件", error);
         }
+    }
+
+    @Override
+    public Mono<Void> invalidateDerivedAssets(Path target) {
+        return Mono.fromRunnable(() -> deleteThumbnails(target))
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
     }
 
     public void deleteThumbnails(Path attachmentPath) {
@@ -143,7 +211,8 @@ public class LocalAttachmentStore {
         }
     }
 
-    public void deleteQuietly(Path path) {
+    @Override
+    public void deleteQuietly(@Nullable Path path) {
         if (path == null) {
             return;
         }
@@ -154,13 +223,31 @@ public class LocalAttachmentStore {
         }
     }
 
-    private Path attachmentsRoot() {
-        Path backupRoot = backupRootGetter.get().toAbsolutePath().normalize();
-        Path workDir = backupRoot.getParent();
-        if (workDir == null) {
-            throw new IllegalStateException("Unable to resolve Halo work directory");
-        }
+    Path attachmentsRoot() {
+        Path workDir = resolveWorkDir();
         return workDir.resolve("attachments").normalize();
+    }
+
+    private Path resolveWorkDir() {
+        if (environment != null) {
+            var configuredWorkDir = environment.getProperty(WORK_DIR_PROPERTY);
+            if (StringUtils.hasText(configuredWorkDir)) {
+                return Path.of(configuredWorkDir.trim()).toAbsolutePath().normalize();
+            }
+        }
+        if (pluginsRootGetter != null) {
+            Path pluginsRoot = pluginsRootGetter.get();
+            if (pluginsRoot != null && pluginsRoot.toAbsolutePath().normalize().getParent() != null) {
+                return pluginsRoot.toAbsolutePath().normalize().getParent();
+            }
+        }
+        if (backupRootGetter != null) {
+            Path backupRoot = backupRootGetter.get();
+            if (backupRoot != null && backupRoot.toAbsolutePath().normalize().getParent() != null) {
+                return backupRoot.toAbsolutePath().normalize().getParent();
+            }
+        }
+        throw new IllegalStateException("Unable to resolve Halo work directory");
     }
 
     private static void copyPermissions(Path source, Path target) {
@@ -180,7 +267,7 @@ public class LocalAttachmentStore {
         }
     }
 
-    private static CompressionException unsafePath(Attachment attachment) {
+    private static CompressionException unsafePath() {
         return new CompressionException(
                 CompressionErrorCodes.PATH_UNSAFE, CompressionException.ErrorScope.ATTACHMENT, "附件路径不安全");
     }

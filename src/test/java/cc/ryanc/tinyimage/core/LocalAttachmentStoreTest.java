@@ -14,8 +14,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import org.springframework.mock.env.MockEnvironment;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.infra.BackupRootGetter;
+import run.halo.app.plugin.PluginsRootGetter;
 
 class LocalAttachmentStoreTest {
 
@@ -33,9 +35,28 @@ class LocalAttachmentStoreTest {
         attachmentsRoot = workDir.resolve("attachments");
         Files.createDirectories(backupRoot);
         Files.createDirectories(attachmentsRoot);
+        var env = new MockEnvironment().withProperty("halo.work-dir", workDir.toString());
         var backupRootGetter = Mockito.mock(BackupRootGetter.class);
-        when(backupRootGetter.get()).thenReturn(backupRoot);
-        store = new LocalAttachmentStore(backupRootGetter);
+        when(backupRootGetter.get()).thenReturn(tempDir.resolve("custom-nas-backup"));
+        store = new LocalAttachmentStore(env, null, backupRootGetter);
+    }
+
+    @Test
+    void prefersHaloWorkDirOverBackupRoot() throws IOException {
+        var file = attachmentsRoot.resolve("2026/12/photo.png");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "image");
+
+        assertThat(store.resolveBlocking(attachment("2026/12/photo.png"))).isEqualTo(file.toRealPath());
+
+        var altWorkDir = tempDir.resolve("alt-workdir");
+        var pluginsRoot = altWorkDir.resolve("plugins");
+        Files.createDirectories(pluginsRoot);
+        var pluginsRootGetter = Mockito.mock(PluginsRootGetter.class);
+        when(pluginsRootGetter.get()).thenReturn(pluginsRoot);
+        var fallbackStore = new LocalAttachmentStore(new MockEnvironment(), pluginsRootGetter, null);
+        assertThat(fallbackStore.attachmentsRoot())
+                .isEqualTo(altWorkDir.resolve("attachments").toAbsolutePath().normalize());
     }
 
     @Test
@@ -44,8 +65,8 @@ class LocalAttachmentStoreTest {
         Files.createDirectories(file.getParent());
         Files.writeString(file, "image");
 
-        assertThat(store.isLocal(attachment("2026/12/photo.png"))).isTrue();
-        assertThat(store.isLocal(attachment(null))).isFalse();
+        assertThat(store.supports(attachment("2026/12/photo.png"))).isTrue();
+        assertThat(store.supports(attachment(null))).isFalse();
         assertThat(store.resolveBlocking(attachment("2026/12/photo.png"))).isEqualTo(file.toRealPath());
 
         assertCompressionError(
@@ -75,15 +96,15 @@ class LocalAttachmentStoreTest {
         var target = attachmentsRoot.resolve("image.png");
         Files.writeString(target, "original");
 
-        var backup = store.createBackup(target);
+        var backup = store.createBackupBlocking(target);
         var compressed = Files.createTempFile("tinyimage-compressed-", ".png");
         Files.writeString(compressed, "compressed");
-        store.install(target, compressed);
+        store.installBlocking(target, compressed);
 
         assertThat(Files.readString(target)).isEqualTo("compressed");
         assertThat(Files.readString(backup)).isEqualTo("original");
 
-        store.restore(target, backup);
+        store.restoreBlocking(target, backup);
         assertThat(Files.readString(target)).isEqualTo("original");
         assertThat(Files.exists(backup)).isFalse();
         store.deleteQuietly(compressed);
