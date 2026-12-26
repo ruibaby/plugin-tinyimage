@@ -58,6 +58,8 @@ class AttachmentCompressionServiceTest {
 
     private CompressionRecordStore recordStore;
 
+    private LocalOriginalBackupStore originalBackupStore;
+
     private AttachmentCompressionService service;
 
     private boolean updateFails;
@@ -76,6 +78,7 @@ class AttachmentCompressionServiceTest {
         var backupRootGetter = mock(BackupRootGetter.class);
         when(backupRootGetter.get()).thenReturn(backupRoot);
         var localStore = new LocalAttachmentStore(backupRootGetter);
+        originalBackupStore = new LocalOriginalBackupStore(backupRootGetter);
 
         client = mock(ReactiveExtensionClient.class);
         var updateHelper = new ExtensionUpdateHelper(client);
@@ -111,6 +114,7 @@ class AttachmentCompressionServiceTest {
                         any(),
                         any(),
                         any(),
+                        any(),
                         any()))
                 .thenReturn(Mono.just(record()));
         when(recordStore.markSkipped(
@@ -132,7 +136,8 @@ class AttachmentCompressionServiceTest {
         when(recordStore.markCompressedFromAttachment(anyString(), anyString(), any(Attachment.class)))
                 .thenReturn(Mono.just(record()));
 
-        service = new AttachmentCompressionService(client, updateHelper, registry, recordStore, localStore);
+        service = new AttachmentCompressionService(
+                client, updateHelper, registry, recordStore, localStore, originalBackupStore);
     }
 
     @Test
@@ -168,6 +173,7 @@ class AttachmentCompressionServiceTest {
                 .containsEntry(AttachmentMetadata.ORIGINAL_SIZE, "22")
                 .containsEntry(AttachmentMetadata.SAVED_BYTES, "17")
                 .containsEntry(AttachmentMetadata.RESIZED, "true");
+        var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
         verify(recordStore)
                 .markCompressed(
                         eq(RECORD_NAME),
@@ -182,7 +188,46 @@ class AttachmentCompressionServiceTest {
                         eq(12),
                         eq("2026-12"),
                         any(Instant.class),
-                        any(Instant.class));
+                        any(Instant.class),
+                        backupCaptor.capture());
+        var storedBackup = backupCaptor.getValue();
+        assertThat(storedBackup).isNotNull();
+        assertThat(storedBackup.size()).isEqualTo(22L);
+        assertThat(Files.readString(originalBackupStore.resolveReadableBackupBlocking(storedBackup.fileName())))
+                .isEqualTo("original-image-content");
+    }
+
+    @Test
+    void skipsSavingOriginalBackupWhenBackupOptionIsDisabled() throws IOException {
+        var compressed = Files.createTempFile("tinyimage-result-", ".png");
+        Files.writeString(compressed, "small");
+        when(provider.compress(any(CompressionRequest.class)))
+                .thenReturn(Mono.just(new CompressionResult(
+                        PROVIDER_ID, compressed, "image/png", 22, 5, 100, 80, 100, 80, 12, "2026-12")));
+
+        var outcome = service.process(
+                        RECORD_NAME, ATTACHMENT_NAME, PROVIDER_ID, CompressionOptions.defaults(), false, false)
+                .block();
+
+        assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.COMPLETED);
+        var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
+        verify(recordStore)
+                .markCompressed(
+                        eq(RECORD_NAME),
+                        eq(PROVIDER_ID),
+                        eq(22L),
+                        eq(5L),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(false),
+                        eq(12),
+                        eq("2026-12"),
+                        any(Instant.class),
+                        any(Instant.class),
+                        backupCaptor.capture());
+        assertThat(backupCaptor.getValue()).isNull();
     }
 
     @Test
@@ -246,8 +291,11 @@ class AttachmentCompressionServiceTest {
                         any(),
                         any(),
                         any(),
+                        any(),
                         any());
         assertThat(compressed).doesNotExist();
+        assertThat(originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig"))
+                .doesNotExist();
     }
 
     @Test

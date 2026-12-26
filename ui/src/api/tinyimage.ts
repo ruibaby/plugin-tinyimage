@@ -15,7 +15,6 @@ export interface ProviderCapabilities {
 export interface ProviderSummary {
   id: string
   displayName: string
-  settingGroup: string
   capabilities: ProviderCapabilities
 }
 
@@ -51,6 +50,10 @@ export interface CompressionRecordView {
   startedAt?: string | null
   finishedAt?: string | null
   durationMs?: number | null
+  backupAvailable?: boolean
+  backupSize?: number | null
+  backupCreatedAt?: string | null
+  restoredAt?: string | null
 }
 
 export interface CompressionRecordListResult {
@@ -68,13 +71,13 @@ export interface CompressionRecordListResult {
 export interface TinyImageStats {
   providerId: string
   providerName: string
-  settingGroup: string
   configured: boolean
   configurationCode: string
   configurationMessage: string
   capabilities?: ProviderCapabilities | null
   availableProviders: ProviderSummary[]
   autoCompress: boolean
+  backupOriginal: boolean
   maxConcurrency: number
   minFileSizeKb: number
   enabledMediaTypes: string[]
@@ -87,9 +90,12 @@ export interface TinyImageStats {
   compressedCount: number
   skippedCount: number
   failedCount: number
+  restoredCount: number
   processingCount: number
   queuedCount: number
   runningCount: number
+  backupCount: number
+  backupTotalBytes: number
   eligibleLibraryCount: number
   unprocessedLibraryCount: number
   savedBytes: number
@@ -136,11 +142,32 @@ export interface ConnectionTestResult {
   monthlyQuotaLimit?: number | null
 }
 
+export interface TrashActionResponse {
+  total: number
+  succeeded: number
+  skipped: number
+  notFound: number
+  failed: number
+  bytes: number
+  lastError?: string | null
+}
+
+export interface EmptyTrashResponse {
+  deletedCount: number
+  freedBytes: number
+}
+
 export interface FetchRecordsParams {
   page?: number
   size?: number
   status?: string
   provider?: string
+  keyword?: string
+}
+
+export interface FetchTrashParams {
+  page?: number
+  size?: number
   keyword?: string
 }
 
@@ -172,6 +199,54 @@ export async function fetchTinyImageRecords(
     params: query,
     mute: true,
   })
+  return data
+}
+
+export async function fetchTinyImageTrash(
+  params: FetchTrashParams = {},
+): Promise<CompressionRecordListResult> {
+  const query: Record<string, string | number> = {
+    page: params.page ?? 1,
+    size: params.size ?? 20,
+  }
+  if (params.keyword?.trim()) {
+    query.keyword = params.keyword.trim()
+  }
+  const { data } = await axiosInstance.get<CompressionRecordListResult>(`${API_BASE}/trash`, {
+    params: query,
+    mute: true,
+  })
+  return data
+}
+
+export async function restoreTinyImageBackups(
+  recordNames: string[],
+): Promise<TrashActionResponse> {
+  const { data } = await axiosInstance.post<TrashActionResponse>(
+    `${API_BASE}/trash/-/restore`,
+    { recordNames },
+    { mute: true },
+  )
+  return data
+}
+
+export async function deleteTinyImageBackups(
+  recordNames: string[],
+): Promise<TrashActionResponse> {
+  const { data } = await axiosInstance.post<TrashActionResponse>(
+    `${API_BASE}/trash/-/delete`,
+    { recordNames },
+    { mute: true },
+  )
+  return data
+}
+
+export async function emptyTinyImageTrash(): Promise<EmptyTrashResponse> {
+  const { data } = await axiosInstance.post<EmptyTrashResponse>(
+    `${API_BASE}/trash/-/empty`,
+    undefined,
+    { mute: true },
+  )
   return data
 }
 

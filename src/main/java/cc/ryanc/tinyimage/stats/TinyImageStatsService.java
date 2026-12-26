@@ -20,6 +20,7 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListResult;
 
@@ -82,6 +83,19 @@ public class TinyImageStatsService {
                         result.getItems().stream().map(this::toView).toList()));
     }
 
+    public Mono<ListResult<CompressionRecordView>> listTrash(
+            @Nullable String keyword, @Nullable Integer page, @Nullable Integer size) {
+        int safePage = page == null ? 1 : Math.max(1, page);
+        int safeSize = size == null ? DEFAULT_PAGE_SIZE : Math.max(1, Math.min(size, MAX_PAGE_SIZE));
+        return recordStore
+                .listBackupPage(keyword, safePage, safeSize)
+                .map(result -> new ListResult<>(
+                        result.getPage(),
+                        result.getSize(),
+                        result.getTotal(),
+                        result.getItems().stream().map(this::toView).toList()));
+    }
+
     private TinyImageStats buildStats(
             TinyImageSettings settings,
             @Nullable CompressionProvider provider,
@@ -93,8 +107,11 @@ public class TinyImageStatsService {
         long compressedCount = 0;
         long skippedCount = 0;
         long failedCount = 0;
+        long restoredCount = 0;
         long queuedCount = 0;
         long runningCount = 0;
+        long backupCount = 0;
+        long backupTotalBytes = 0;
         long savedBytes = 0;
         long compressedOriginalBytes = 0;
         var currentMonth = YearMonth.now(ZoneOffset.UTC).toString();
@@ -108,6 +125,10 @@ public class TinyImageStatsService {
             var spec = record.getSpec();
             if (spec == null || spec.getStatus() == null) {
                 continue;
+            }
+            if (StringUtils.hasText(spec.getBackupFileName())) {
+                backupCount++;
+                backupTotalBytes += nonNull(spec.getBackupSize());
             }
             switch (spec.getStatus()) {
                 case COMPRESSED -> {
@@ -126,6 +147,7 @@ public class TinyImageStatsService {
                 }
                 case SKIPPED -> skippedCount++;
                 case FAILED -> failedCount++;
+                case RESTORED -> restoredCount++;
                 case QUEUED -> queuedCount++;
                 case RUNNING -> runningCount++;
             }
@@ -171,13 +193,11 @@ public class TinyImageStatsService {
                         .toList();
 
         var providerName = provider == null ? settings.getProvider() : provider.displayName();
-        var settingGroup = provider == null ? "basic" : provider.settingGroup();
         var supportedMediaTypes = provider == null
                 ? List.<String>of()
                 : provider.supportedMediaTypes().stream().sorted().toList();
         var availableProviders = providerRegistry.all().stream()
-                .map(item -> new TinyImageStats.ProviderSummary(
-                        item.id(), item.displayName(), item.settingGroup(), item.capabilities()))
+                .map(item -> new TinyImageStats.ProviderSummary(item.id(), item.displayName(), item.capabilities()))
                 .toList();
         var ready = provider != null && health.isReady();
         var configurationCode = provider == null
@@ -188,13 +208,13 @@ public class TinyImageStatsService {
         return new TinyImageStats(
                 providerId,
                 providerName,
-                settingGroup,
                 ready,
                 configurationCode,
                 health.message(),
                 provider == null ? null : provider.capabilities(),
                 availableProviders,
                 settings.isAutoCompress(),
+                settings.isBackupOriginal(),
                 settings.getMaxConcurrency(),
                 settings.getMinFileSizeKb(),
                 settings.getEnabledMediaTypes() == null ? List.of() : settings.getEnabledMediaTypes(),
@@ -207,9 +227,12 @@ public class TinyImageStatsService {
                 compressedCount,
                 skippedCount,
                 failedCount,
+                restoredCount,
                 processingCount,
                 queuedCount,
                 runningCount,
+                backupCount,
+                backupTotalBytes,
                 coverage.eligibleCount(),
                 coverage.unprocessedCount(),
                 savedBytes,
@@ -272,7 +295,11 @@ public class TinyImageStatsService {
                 spec.getQueuedAt(),
                 spec.getStartedAt(),
                 spec.getFinishedAt(),
-                spec.getDurationMs());
+                spec.getDurationMs(),
+                StringUtils.hasText(spec.getBackupFileName()),
+                spec.getBackupSize(),
+                spec.getBackupCreatedAt(),
+                spec.getRestoredAt());
     }
 
     private static long nonNull(Long value) {

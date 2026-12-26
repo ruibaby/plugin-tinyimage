@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import cc.ryanc.tinyimage.provider.tinypng.TinyPngSettings;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 import run.halo.app.plugin.ReactiveSettingFetcher;
+import tools.jackson.databind.json.JsonMapper;
 
 class TinyImageSettingsServiceTest {
 
@@ -106,5 +108,33 @@ class TinyImageSettingsServiceTest {
         var fallback = service.getSettings().block();
         assertThat(fallback).isNotNull();
         assertThat(fallback.isAutoCompress()).isFalse();
+        assertThat(fallback.isBackupOriginal()).isTrue();
+    }
+
+    @Test
+    void readsNestedProviderSettingsFromBasicFormKitGroup() {
+        var json = JsonMapper.shared().readTree("""
+                        {
+                          "provider": "tinypng",
+                          "tinypng": {
+                            "apiKeySecretName": "secret-tinypng",
+                            "monthlyQuotaLimit": 1000,
+                            "extraField": "ignored"
+                          }
+                        }
+                        """);
+        when(settingFetcher.getSettingValue("basic")).thenReturn(Mono.just(json));
+
+        var tinyPng = service.getProviderSettings("tinypng", TinyPngSettings.class, new TinyPngSettings())
+                .block();
+        assertThat(tinyPng).isNotNull();
+        assertThat(tinyPng.getApiKeySecretName()).isEqualTo("secret-tinypng");
+        assertThat(tinyPng.getMonthlyQuotaLimit()).isEqualTo(1000);
+
+        var missingProvider = service.getProviderSettings("other", TinyPngSettings.class, new TinyPngSettings())
+                .block();
+        assertThat(missingProvider).isNotNull();
+        assertThat(missingProvider.getApiKeySecretName()).isNull();
+        assertThat(missingProvider.getMonthlyQuotaLimit()).isEqualTo(500);
     }
 }

@@ -1,0 +1,271 @@
+package cc.ryanc.tinyimage.core;
+
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.util.regex.Pattern;
+import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+import run.halo.app.infra.BackupRootGetter;
+import run.halo.app.plugin.PluginsRootGetter;
+
+@Slf4j
+@Component
+public class LocalOriginalBackupStore implements OriginalBackupStore {
+
+    private static final String WORK_DIR_PROPERTY = "halo.work-dir";
+
+    private static final String PLUGIN_DIR = "tinyimage";
+
+    private static final String TRASH_DIR = "trash";
+
+    private static final String BACKUP_SUFFIX = ".orig";
+
+    private static final Pattern SAFE_FILE_NAME = Pattern.compile("^[a-zA-Z0-9._-]+$");
+
+    @Nullable
+    private final Environment environment;
+
+    @Nullable
+    private final PluginsRootGetter pluginsRootGetter;
+
+    @Nullable
+    private final BackupRootGetter backupRootGetter;
+
+    @Autowired
+    public LocalOriginalBackupStore(
+            Environment environment,
+            ObjectProvider<PluginsRootGetter> pluginsRootGetterProvider,
+            ObjectProvider<BackupRootGetter> backupRootGetterProvider) {
+        this.environment = environment;
+        this.pluginsRootGetter = pluginsRootGetterProvider.getIfAvailable();
+        this.backupRootGetter = backupRootGetterProvider.getIfAvailable();
+    }
+
+    LocalOriginalBackupStore(
+            @Nullable Environment environment,
+            @Nullable PluginsRootGetter pluginsRootGetter,
+            @Nullable BackupRootGetter backupRootGetter) {
+        this.environment = environment;
+        this.pluginsRootGetter = pluginsRootGetter;
+        this.backupRootGetter = backupRootGetter;
+    }
+
+    LocalOriginalBackupStore(BackupRootGetter backupRootGetter) {
+        this(null, null, backupRootGetter);
+    }
+
+    @Override
+    public Mono<StoredBackup> save(String recordName, Path originalFile) {
+        return Mono.fromCallable(() -> saveBlocking(recordName, originalFile)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public StoredBackup saveBlocking(String recordName, Path originalFile) {
+        var fileName = toBackupFileName(recordName);
+        Path root = trashRoot();
+        Path temp = null;
+        try {
+            Files.createDirectories(root);
+            Path realRoot = root.toRealPath();
+            Path target = realRoot.resolve(fileName).normalize();
+            if (!target.startsWith(realRoot) || !target.getParent().equals(realRoot)) {
+                throw unsafeBackupPath();
+            }
+            temp = Files.createTempFile(realRoot, ".tinyimage-trash-", ".tmp");
+            Files.copy(originalFile, temp, StandardCopyOption.REPLACE_EXISTING);
+            moveReplacing(temp, target);
+            temp = null;
+            long size = Files.size(target);
+            return new StoredBackup(fileName, size, Instant.now());
+        } catch (CompressionException error) {
+            throw error;
+        } catch (IOException error) {
+            throw new CompressionException(
+                    CompressionErrorCodes.FILE_IO, CompressionException.ErrorScope.ATTACHMENT, "无法保存原图到回收站", error);
+        } finally {
+            deleteQuietly(temp);
+        }
+    }
+
+    @Override
+    public Mono<Path> resolveReadableBackup(String backupFileName) {
+        return Mono.fromCallable(() -> resolveReadableBackupBlocking(backupFileName))
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public Path resolveReadableBackupBlocking(String backupFileName) {
+        validateFileName(backupFileName);
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            throw backupNotFound(null);
+        }
+        Path candidate = root.resolve(backupFileName).normalize();
+        if (!candidate.startsWith(root) || !candidate.getParent().equals(root)) {
+            throw unsafeBackupPath();
+        }
+        try {
+            Path realRoot = root.toRealPath();
+            Path realCandidate = candidate.toRealPath();
+            if (!realCandidate.startsWith(realRoot)
+                    || !realCandidate.getParent().equals(realRoot)
+                    || !Files.isRegularFile(realCandidate)) {
+                throw unsafeBackupPath();
+            }
+            return realCandidate;
+        } catch (NoSuchFileException error) {
+            throw backupNotFound(error);
+        } catch (IOException error) {
+            throw new CompressionException(
+                    CompressionErrorCodes.FILE_IO, CompressionException.ErrorScope.ATTACHMENT, "无法读取回收站中的原图备份", error);
+        }
+    }
+
+    @Override
+    public Mono<Void> delete(@Nullable String backupFileName) {
+        if (!StringUtils.hasText(backupFileName)) {
+            return Mono.empty();
+        }
+        return Mono.fromRunnable(() -> deleteBlocking(backupFileName))
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
+    }
+
+    public void deleteBlocking(@Nullable String backupFileName) {
+        if (!StringUtils.hasText(backupFileName) || !isSafeFileName(backupFileName)) {
+            return;
+        }
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            return;
+        }
+        try {
+            Path realRoot = root.toRealPath();
+            Path candidate = realRoot.resolve(backupFileName).normalize();
+            if (!candidate.startsWith(realRoot) || !candidate.getParent().equals(realRoot)) {
+                return;
+            }
+            if (Files.isSymbolicLink(candidate)) {
+                return;
+            }
+            Files.deleteIfExists(candidate);
+        } catch (IOException error) {
+            log.warn("Failed to delete original backup file {}: {}", backupFileName, error.getMessage());
+        }
+    }
+
+    @Override
+    public Mono<Void> deleteAll() {
+        return Mono.fromRunnable(this::deleteAllBlocking)
+                .subscribeOn(Schedulers.boundedElastic())
+                .then();
+    }
+
+    public void deleteAllBlocking() {
+        Path root = trashRoot();
+        if (!Files.isDirectory(root)) {
+            return;
+        }
+        try (var stream = Files.list(root)) {
+            stream.filter(path -> !Files.isSymbolicLink(path) && Files.isRegularFile(path))
+                    .forEach(this::deleteQuietly);
+        } catch (IOException error) {
+            log.warn("Failed to empty TinyImage trash directory: {}", error.getMessage());
+        }
+    }
+
+    Path trashRoot() {
+        if (pluginsRootGetter != null) {
+            Path pluginsRoot = pluginsRootGetter.get();
+            if (pluginsRoot != null) {
+                return pluginsRoot
+                        .toAbsolutePath()
+                        .normalize()
+                        .resolve(PLUGIN_DIR)
+                        .resolve(TRASH_DIR);
+            }
+        }
+        if (environment != null) {
+            var configuredWorkDir = environment.getProperty(WORK_DIR_PROPERTY);
+            if (StringUtils.hasText(configuredWorkDir)) {
+                return Path.of(configuredWorkDir.trim())
+                        .toAbsolutePath()
+                        .normalize()
+                        .resolve("plugins")
+                        .resolve(PLUGIN_DIR)
+                        .resolve(TRASH_DIR);
+            }
+        }
+        if (backupRootGetter != null) {
+            Path backupRoot = backupRootGetter.get();
+            if (backupRoot != null && backupRoot.toAbsolutePath().normalize().getParent() != null) {
+                return backupRoot
+                        .toAbsolutePath()
+                        .normalize()
+                        .getParent()
+                        .resolve("plugins")
+                        .resolve(PLUGIN_DIR)
+                        .resolve(TRASH_DIR);
+            }
+        }
+        throw new IllegalStateException("Unable to resolve Halo plugin trash directory");
+    }
+
+    private static String toBackupFileName(String recordName) {
+        if (!StringUtils.hasText(recordName) || !isSafeFileName(recordName)) {
+            throw unsafeBackupPath();
+        }
+        return recordName + BACKUP_SUFFIX;
+    }
+
+    private static void validateFileName(String fileName) {
+        if (!StringUtils.hasText(fileName) || !isSafeFileName(fileName)) {
+            throw unsafeBackupPath();
+        }
+    }
+
+    private static boolean isSafeFileName(String fileName) {
+        return !fileName.contains("..") && SAFE_FILE_NAME.matcher(fileName).matches();
+    }
+
+    private void deleteQuietly(@Nullable Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static void moveReplacing(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException error) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static CompressionException unsafeBackupPath() {
+        return new CompressionException(
+                CompressionErrorCodes.PATH_UNSAFE, CompressionException.ErrorScope.ATTACHMENT, "原图备份路径不安全");
+    }
+
+    private static CompressionException backupNotFound(@Nullable Throwable cause) {
+        return new CompressionException(
+                CompressionErrorCodes.BACKUP_NOT_FOUND, CompressionException.ErrorScope.ATTACHMENT, "原图备份文件不存在", cause);
+    }
+}

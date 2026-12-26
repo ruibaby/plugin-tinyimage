@@ -16,14 +16,9 @@ public class TinyImageSettings {
 
     private String provider = "tinypng";
 
-    /**
-     * Legacy setting location kept for seamless upgrade fallback from earlier versions where TinyPNG's API key secret
-     * lived under the {@code basic} group.
-     */
-    @Nullable
-    private String apiKeySecretName;
-
     private boolean autoCompress = true;
+
+    private boolean backupOriginal = true;
 
     private int maxConcurrency = 2;
 
@@ -79,6 +74,7 @@ public class TinyImageSettings {
     public static TinyImageSettings failClosedDefaults() {
         var settings = new TinyImageSettings();
         settings.setAutoCompress(false);
+        settings.setBackupOriginal(true);
         settings.setMaxConcurrency(2);
         settings.setEnabledMediaTypes(DEFAULT_MEDIA_TYPES);
         settings.setMinFileSizeKb(0);

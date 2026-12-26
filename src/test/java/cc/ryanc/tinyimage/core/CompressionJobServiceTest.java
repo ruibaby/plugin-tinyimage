@@ -61,7 +61,6 @@ class CompressionJobServiceTest {
 
         when(provider.id()).thenReturn("local-mock");
         when(provider.displayName()).thenReturn("Local Mock");
-        when(provider.settingGroup()).thenReturn("local");
         when(provider.capabilities())
                 .thenReturn(
                         new ProviderCapabilities(Set.of("image/png", "image/jpeg"), 0L, false, false, false, false));
@@ -101,7 +100,7 @@ class CompressionJobServiceTest {
     void worksWithProviderThatNeedsNoSecretAndRespectsMinSizeAndFormatFilter() {
         settings.setMinFileSizeKb(50);
         settings.setEnabledMediaTypes(List.of("image/png"));
-        when(compressionService.process(anyString(), anyString(), anyString(), any(), anyBoolean()))
+        when(compressionService.process(anyString(), anyString(), anyString(), any(), anyBoolean(), anyBoolean()))
                 .thenReturn(Mono.just(AttachmentCompressionService.ProcessOutcome.completed()));
 
         var smallPng = attachment("small", "image/png", 10 * 1024L);
@@ -117,7 +116,7 @@ class CompressionJobServiceTest {
     void haltsRemainingQueueWhenCircuitBreakerErrorOccurs() {
         var firstSink = reactor.core.publisher.Sinks.<AttachmentCompressionService.ProcessOutcome>one();
         var processedCount = new AtomicInteger(0);
-        when(compressionService.process(anyString(), anyString(), anyString(), any(), anyBoolean()))
+        when(compressionService.process(anyString(), anyString(), anyString(), any(), anyBoolean(), anyBoolean()))
                 .thenAnswer(inv -> {
                     processedCount.incrementAndGet();
                     return firstSink.asMono();
@@ -147,9 +146,9 @@ class CompressionJobServiceTest {
     @Test
     void cancelsPendingQueuedJobsAndRetriesFailedRecords() {
         var gate = new CountDownLatch(1);
-        when(compressionService.process(anyString(), eq("a1"), anyString(), any(), anyBoolean()))
+        when(compressionService.process(anyString(), eq("a1"), anyString(), any(), anyBoolean(), anyBoolean()))
                 .thenReturn(Mono.never());
-        when(compressionService.process(anyString(), eq("a2"), anyString(), any(), anyBoolean()))
+        when(compressionService.process(anyString(), eq("a2"), anyString(), any(), anyBoolean(), anyBoolean()))
                 .thenAnswer(inv -> {
                     gate.countDown();
                     return Mono.just(AttachmentCompressionService.ProcessOutcome.completed());

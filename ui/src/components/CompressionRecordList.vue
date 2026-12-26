@@ -17,6 +17,7 @@ import {
 import {
   IconArrowRight,
   IconClose,
+  IconHistoryLine,
   IconRefreshLine,
   IconSearch,
   VButton,
@@ -28,7 +29,13 @@ import {
 } from '@halo-dev/components'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-export type RecordStatusFilter = 'all' | 'compressed' | 'skipped' | 'failed' | 'processing'
+export type RecordStatusFilter =
+  | 'all'
+  | 'compressed'
+  | 'skipped'
+  | 'restored'
+  | 'failed'
+  | 'processing'
 
 const props = defineProps<{
   stats: TinyImageStats
@@ -44,6 +51,7 @@ const props = defineProps<{
   canViewAttachments: boolean
   retryingAttachment: string | null
   retryingAllFailed: boolean
+  restoringRecord: string | null
 }>()
 
 const emit = defineEmits<{
@@ -53,6 +61,7 @@ const emit = defineEmits<{
   'update:size': [value: number]
   retryOne: [record: CompressionRecordView]
   retryAllFailed: []
+  restoreOne: [record: CompressionRecordView]
   refresh: []
 }>()
 
@@ -100,6 +109,7 @@ const statusTabs = computed<Array<{ value: RecordStatusFilter; label: string; co
     { value: 'all', label: '全部', count: props.stats.totalOperations },
     { value: 'compressed', label: '已压缩', count: props.stats.compressedCount },
     { value: 'skipped', label: '未减小', count: props.stats.skippedCount },
+    { value: 'restored', label: '已恢复', count: props.stats.restoredCount },
     { value: 'failed', label: '失败', count: props.stats.failedCount },
     { value: 'processing', label: '处理中', count: props.stats.processingCount },
   ],
@@ -110,7 +120,7 @@ const total = computed(() => props.recordsPage?.total ?? 0)
 const isFiltered = computed(() => props.statusFilter !== 'all' || props.keyword.trim().length > 0)
 
 const recordTime = (record: CompressionRecordView) =>
-  record.finishedAt || record.startedAt || record.queuedAt || null
+  record.restoredAt || record.finishedAt || record.startedAt || record.queuedAt || null
 
 const recordDimensionsText = (record: CompressionRecordView) => {
   const before = dimensionsLabel(record.originalWidth, record.originalHeight)
@@ -287,22 +297,53 @@ const attachmentRoute = (record: CompressionRecordView) => ({
         </div>
 
         <div class="ti-record__tail">
-          <VButton
-            v-if="canManage && record.status === 'failed' && record.attachmentName"
-            size="xs"
-            :disabled="!stats.configured"
-            :loading="retryingAttachment === record.attachmentName"
-            @click="emit('retryOne', record)"
-          >
-            重试
-          </VButton>
-          <div v-else class="ti-record__time">
-            <span :title="formatFullDateTime(recordTime(record))">
-              {{ formatDateTime(recordTime(record)) }}
-            </span>
-            <span v-if="record.durationMs != null" class="ti-record__duration">
-              {{ formatDuration(record.durationMs) }}
-            </span>
+          <div class="ti-record__actions">
+            <VButton
+              v-if="canManage && record.status === 'failed' && record.attachmentName"
+              size="xs"
+              :disabled="!stats.configured"
+              :loading="retryingAttachment === record.attachmentName"
+              @click="emit('retryOne', record)"
+            >
+              重试
+            </VButton>
+            <VButton
+              v-else-if="canManage && record.status === 'restored' && record.attachmentName"
+              size="xs"
+              :disabled="!stats.configured"
+              :loading="retryingAttachment === record.attachmentName"
+              @click="emit('retryOne', record)"
+            >
+              重新压缩
+            </VButton>
+            <VButton
+              v-else-if="
+                canManage &&
+                record.status === 'compressed' &&
+                record.backupAvailable &&
+                record.recordName
+              "
+              size="xs"
+              variant="ghost"
+              :loading="restoringRecord === record.recordName"
+              @click="emit('restoreOne', record)"
+            >
+              <template #icon>
+                <IconHistoryLine />
+              </template>
+              恢复原图
+            </VButton>
+            <div class="ti-record__time">
+              <span :title="formatFullDateTime(recordTime(record))">
+                {{ formatDateTime(recordTime(record)) }}
+              </span>
+              <span
+                v-if="record.status !== 'restored' && record.durationMs != null"
+                class="ti-record__duration"
+              >
+                {{ formatDuration(record.durationMs) }}
+              </span>
+            </div>
           </div>
         </div>
       </li>

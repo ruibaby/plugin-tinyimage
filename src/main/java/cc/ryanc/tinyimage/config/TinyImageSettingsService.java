@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 import run.halo.app.plugin.ReactiveSettingFetcher;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 @Slf4j
 @Service
@@ -19,6 +21,10 @@ public class TinyImageSettingsService {
     public static final String SETTING_GROUP = "basic";
 
     private static final Set<String> VALID_PRESERVE_FIELDS = Set.of("copyright", "creation", "location");
+
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
 
     private final ReactiveSettingFetcher settingFetcher;
 
@@ -33,11 +39,24 @@ public class TinyImageSettingsService {
                 });
     }
 
-    public <T> Mono<T> getGroupSettings(String group, Class<T> type, T defaultValue) {
-        return settingFetcher.fetch(group, type).defaultIfEmpty(defaultValue).onErrorResume(error -> {
-            log.warn("Failed to read TinyImage setting group {}; using defaults", group);
+    public <T> Mono<T> getProviderSettings(String providerId, Class<T> type, T defaultValue) {
+        if (!StringUtils.hasText(providerId)) {
             return Mono.just(defaultValue);
-        });
+        }
+        return settingFetcher
+                .getSettingValue(SETTING_GROUP)
+                .mapNotNull(root -> {
+                    var section = root.path(providerId);
+                    if (section.isMissingNode() || section.isNull() || !section.isObject()) {
+                        return null;
+                    }
+                    return JSON_MAPPER.treeToValue(section, type);
+                })
+                .defaultIfEmpty(defaultValue)
+                .onErrorResume(error -> {
+                    log.warn("Failed to read TinyImage provider settings for {}; using defaults", providerId);
+                    return Mono.just(defaultValue);
+                });
     }
 
     private TinyImageSettings normalize(TinyImageSettings settings) {

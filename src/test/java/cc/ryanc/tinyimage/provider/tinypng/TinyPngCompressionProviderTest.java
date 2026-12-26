@@ -8,7 +8,6 @@ import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
 import cc.ryanc.tinyimage.config.SecretValueReader;
-import cc.ryanc.tinyimage.config.TinyImageSettings;
 import cc.ryanc.tinyimage.config.TinyImageSettingsService;
 import cc.ryanc.tinyimage.provider.CompressionOptions;
 import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
@@ -39,14 +38,13 @@ class TinyPngCompressionProviderTest {
     }
 
     @Test
-    void checksConfigurationWithLegacySecretFallbackAndTestsConnection() {
-        var emptyTinyPng = new TinyPngSettings();
-        var legacyBasic = new TinyImageSettings();
-        legacyBasic.setApiKeySecretName("legacy-secret");
-        when(settingsService.getGroupSettings(eq("tinypng"), eq(TinyPngSettings.class), any()))
-                .thenReturn(Mono.just(emptyTinyPng));
-        when(settingsService.getSettings()).thenReturn(Mono.just(legacyBasic));
-        when(secretReader.read("legacy-secret", "apiKey"))
+    void checksConfigurationFromNestedProviderSettingsAndTestsConnection() {
+        var tinyPngSettings = new TinyPngSettings();
+        tinyPngSettings.setApiKeySecretName("tinypng-secret");
+        tinyPngSettings.setMonthlyQuotaLimit(500);
+        when(settingsService.getProviderSettings(eq("tinypng"), eq(TinyPngSettings.class), any()))
+                .thenReturn(Mono.just(tinyPngSettings));
+        when(secretReader.read("tinypng-secret", "apiKey"))
                 .thenReturn(Mono.just(new SecretValueReader.SecretLookup("live-key", ConfigurationStatus.READY)));
         when(client.validate("live-key"))
                 .thenReturn(Mono.just(new TinyPngClient.ValidationResponse(true, "ok", "验证通过", 18)));

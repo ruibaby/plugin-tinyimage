@@ -210,6 +210,16 @@ public class CompressionJobService {
         });
     }
 
+    public boolean tryAcquireAttachment(String attachmentName) {
+        return StringUtils.hasText(attachmentName) && inFlight.add(jobKey(attachmentName));
+    }
+
+    public void releaseAttachment(String attachmentName) {
+        if (StringUtils.hasText(attachmentName)) {
+            inFlight.remove(jobKey(attachmentName));
+        }
+    }
+
     @Nullable
     public QueueHaltState currentHaltState() {
         return haltState.get();
@@ -317,7 +327,8 @@ public class CompressionJobService {
                 })
                 .map(record -> {
                     var recordName = record.getMetadata().getName();
-                    queue.offer(new QueuedJob(key, recordName, attachmentName, providerId, options, 0));
+                    queue.offer(new QueuedJob(
+                            key, recordName, attachmentName, providerId, options, settings.isBackupOriginal(), 0));
                     pump();
                     return EnqueueOutcome.QUEUED;
                 });
@@ -384,7 +395,13 @@ public class CompressionJobService {
                 .doOnNext(ignored -> {
                     enqueued[0] = true;
                     queue.offer(new QueuedJob(
-                            key, recordName, attachmentName, providerId, settings.toCompressionOptions(), 0));
+                            key,
+                            recordName,
+                            attachmentName,
+                            providerId,
+                            settings.toCompressionOptions(),
+                            settings.isBackupOriginal(),
+                            0));
                     pump();
                 })
                 .doFinally(signal -> {
@@ -407,7 +424,13 @@ public class CompressionJobService {
                 var swap = Disposables.swap();
                 activeDisposables.add(swap);
                 swap.update(compressionService
-                        .process(job.recordName(), job.attachmentName(), job.providerId(), job.options(), willRetry)
+                        .process(
+                                job.recordName(),
+                                job.attachmentName(),
+                                job.providerId(),
+                                job.options(),
+                                job.backupOriginal(),
+                                willRetry)
                         .subscribe(outcome -> handleJobOutcome(job, outcome, swap), error -> {
                             log.warn(
                                     "Compression job errored for attachment {}: {}",
@@ -529,9 +552,10 @@ public class CompressionJobService {
             String attachmentName,
             String providerId,
             CompressionOptions options,
+            boolean backupOriginal,
             int attempt) {
         QueuedJob nextAttempt() {
-            return new QueuedJob(key, recordName, attachmentName, providerId, options, attempt + 1);
+            return new QueuedJob(key, recordName, attachmentName, providerId, options, backupOriginal, attempt + 1);
         }
     }
 }

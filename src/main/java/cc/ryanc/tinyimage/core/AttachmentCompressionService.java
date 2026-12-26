@@ -35,8 +35,10 @@ public class AttachmentCompressionService {
 
     private final AttachmentContentStore contentStore;
 
+    private final OriginalBackupStore originalBackupStore;
+
     public Mono<ProcessOutcome> process(String recordName, String attachmentName, String providerId) {
-        return process(recordName, attachmentName, providerId, CompressionOptions.defaults(), false);
+        return process(recordName, attachmentName, providerId, CompressionOptions.defaults(), true, false);
     }
 
     public Mono<ProcessOutcome> process(
@@ -44,6 +46,16 @@ public class AttachmentCompressionService {
             String attachmentName,
             String providerId,
             CompressionOptions options,
+            boolean willRetryOnRateLimit) {
+        return process(recordName, attachmentName, providerId, options, true, willRetryOnRateLimit);
+    }
+
+    public Mono<ProcessOutcome> process(
+            String recordName,
+            String attachmentName,
+            String providerId,
+            CompressionOptions options,
+            boolean backupOriginal,
             boolean willRetryOnRateLimit) {
         var startedAt = Instant.now();
         return recordStore
@@ -55,8 +67,8 @@ public class AttachmentCompressionService {
                                 CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
                                 CompressionException.ErrorScope.ATTACHMENT,
                                 "附件不存在")))
-                        .flatMap(attachment ->
-                                processAttachment(recordName, attachment, providerId, options, startedAt)))
+                        .flatMap(attachment -> processAttachment(
+                                recordName, attachment, providerId, options, backupOriginal, startedAt)))
                 .thenReturn(ProcessOutcome.completed())
                 .onErrorResume(
                         error -> handleFailure(recordName, attachmentName, providerId, error, willRetryOnRateLimit));
@@ -67,6 +79,7 @@ public class AttachmentCompressionService {
             Attachment attachment,
             String providerId,
             CompressionOptions options,
+            boolean backupOriginal,
             Instant startedAt) {
         var attachmentName = attachment.getMetadata().getName();
         var status = AttachmentMetadata.normalizeStatus(AttachmentMetadata.status(attachment));
@@ -127,6 +140,7 @@ public class AttachmentCompressionService {
                                     sourceFile,
                                     originalSize,
                                     result,
+                                    backupOriginal,
                                     startedAt));
                 }));
     }
@@ -138,6 +152,7 @@ public class AttachmentCompressionService {
             Path sourceFile,
             long originalSize,
             CompressionResult result,
+            boolean backupOriginal,
             Instant startedAt) {
         var compressedFile = result.compressedFile();
         return Mono.defer(() -> {
@@ -145,7 +160,14 @@ public class AttachmentCompressionService {
                         return handleSkipped(recordName, attachmentName, providerId, originalSize, result, startedAt);
                     }
                     return handleCompressed(
-                            recordName, attachmentName, providerId, sourceFile, originalSize, result, startedAt);
+                            recordName,
+                            attachmentName,
+                            providerId,
+                            sourceFile,
+                            originalSize,
+                            result,
+                            backupOriginal,
+                            startedAt);
                 })
                 .doFinally(signal -> contentStore.deleteQuietly(compressedFile));
     }
@@ -192,37 +214,52 @@ public class AttachmentCompressionService {
             Path sourceFile,
             long originalSize,
             CompressionResult result,
+            boolean backupOriginal,
             Instant startedAt) {
         var finishedAt = Instant.now();
         var compressedSize = result.compressedSize();
         return verifyUnchanged(sourceFile, originalSize)
                 .then(contentStore.createBackup(sourceFile))
                 .flatMap(backup -> {
-                    var commit = contentStore
-                            .replaceFile(sourceFile, result.compressedFile())
-                            .then(updateAttachmentCompressed(
-                                    attachmentName,
-                                    providerId,
-                                    sourceFile,
-                                    originalSize,
-                                    compressedSize,
-                                    finishedAt,
-                                    result.resized()));
-                    return commit.onErrorResume(error -> contentStore
-                                    .restoreBackup(sourceFile, backup)
-                                    .onErrorResume(restoreError -> {
-                                        log.error(
-                                                "Failed to roll back attachment file after metadata update failure",
-                                                restoreError);
-                                        return Mono.empty();
-                                    })
-                                    .then(Mono.error(error)))
-                            .then(contentStore
-                                    .invalidateDerivedAssets(sourceFile)
-                                    .onErrorResume(ignored -> Mono.empty()))
+                    Mono<java.util.Optional<OriginalBackupStore.StoredBackup>> stashMono = backupOriginal
+                            ? originalBackupStore.save(recordName, backup).map(java.util.Optional::of)
+                            : Mono.just(java.util.Optional.empty());
+                    return stashMono
+                            .flatMap(storedBackupOpt -> {
+                                var storedBackup = storedBackupOpt.orElse(null);
+                                var commit = contentStore
+                                        .replaceFile(sourceFile, result.compressedFile())
+                                        .then(updateAttachmentCompressed(
+                                                attachmentName,
+                                                providerId,
+                                                sourceFile,
+                                                originalSize,
+                                                compressedSize,
+                                                finishedAt,
+                                                result.resized()));
+                                return commit.onErrorResume(error -> contentStore
+                                                .restoreBackup(sourceFile, backup)
+                                                .onErrorResume(restoreError -> {
+                                                    log.error(
+                                                            "Failed to roll back attachment file after metadata update failure",
+                                                            restoreError);
+                                                    return Mono.empty();
+                                                })
+                                                .then(
+                                                        storedBackup == null
+                                                                ? Mono.empty()
+                                                                : originalBackupStore
+                                                                        .delete(storedBackup.fileName())
+                                                                        .onErrorResume(ignored -> Mono.empty()))
+                                                .then(Mono.error(error)))
+                                        .then(contentStore
+                                                .invalidateDerivedAssets(sourceFile)
+                                                .onErrorResume(ignored -> Mono.empty()))
+                                        .thenReturn(storedBackupOpt);
+                            })
                             .doFinally(signal -> contentStore.deleteQuietly(backup));
                 })
-                .then(Mono.defer(() -> recordStore
+                .flatMap(storedBackupOpt -> recordStore
                         .markCompressed(
                                 recordName,
                                 providerId,
@@ -236,13 +273,14 @@ public class AttachmentCompressionService {
                                 result.usageCount(),
                                 result.usageMonth(),
                                 startedAt,
-                                finishedAt)
+                                finishedAt,
+                                storedBackupOpt.orElse(null))
                         .onErrorResume(error -> {
                             log.warn(
                                     "Attachment {} was compressed but its record could not be updated; startup recovery will reconcile it",
                                     attachmentName);
                             return Mono.empty();
-                        })))
+                        }))
                 .then();
     }
 

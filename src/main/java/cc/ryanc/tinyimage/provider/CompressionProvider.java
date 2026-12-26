@@ -11,8 +11,6 @@ public interface CompressionProvider extends ExtensionPoint {
 
     String displayName();
 
-    String settingGroup();
-
     ProviderCapabilities capabilities();
 
     Mono<ProviderHealth> checkConfiguration();

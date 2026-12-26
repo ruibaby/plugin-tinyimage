@@ -3,18 +3,29 @@ import type { CompressionRecordView } from '@/api/tinyimage'
 import {
   cancelTinyImageJobs,
   compressAttachments,
+  deleteTinyImageBackups,
+  emptyTinyImageTrash,
   fetchTinyImageRecords,
   fetchTinyImageStats,
+  fetchTinyImageTrash,
   getApiErrorMessage,
+  restoreTinyImageBackups,
   testTinyImageProvider,
 } from '@/api/tinyimage'
 import CompressionRecordList, {
   type RecordStatusFilter,
 } from '@/components/CompressionRecordList.vue'
 import OverviewHero from '@/components/OverviewHero.vue'
-import { configurationMessage, enqueueFeedback, updateSupportedMediaTypes } from '@/utils/tinyimage'
+import TrashBackupList from '@/components/TrashBackupList.vue'
+import {
+  configurationMessage,
+  enqueueFeedback,
+  formatBytes,
+  updateSupportedMediaTypes,
+} from '@/utils/tinyimage'
 import {
   Dialog,
+  IconDeleteBin,
   IconImageAddLine,
   IconRefreshLine,
   IconSettings,
@@ -32,6 +43,8 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+type ActiveView = 'records' | 'trash'
+
 const router = useRouter()
 const queryClient = useQueryClient()
 
@@ -39,10 +52,16 @@ const canManage = computed(() => utils.permission.has(['plugin:tinyimage:manage'
 const canViewAttachments = computed(() => utils.permission.has(['system:attachments:view']))
 const canViewPluginSettings = computed(() => utils.permission.has(['system:plugins:view']))
 
+const activeView = ref<ActiveView>('records')
+
 const statusFilter = ref<RecordStatusFilter>('all')
 const keyword = ref('')
 const page = ref(1)
 const size = ref(20)
+
+const trashKeyword = ref('')
+const trashPage = ref(1)
+const trashSize = ref(20)
 
 const connectionVerified = ref<boolean | null>(null)
 const testingConnection = ref(false)
@@ -50,6 +69,9 @@ const compressingAll = ref(false)
 const cancellingQueue = ref(false)
 const retryingAllFailed = ref(false)
 const retryingAttachment = ref<string | null>(null)
+const restoringRecord = ref<string | null>(null)
+const deletingRecord = ref<string | null>(null)
+const emptyingTrash = ref(false)
 
 const {
   data: stats,
@@ -84,13 +106,37 @@ const {
   refetchInterval: () => (stats.value?.processingCount ? 1500 : false),
 })
 
+const {
+  data: trashPageData,
+  isLoading: trashLoading,
+  isFetching: trashFetching,
+  isError: trashError,
+  error: trashErrorObj,
+  refetch: refetchTrash,
+} = useQuery({
+  queryKey: ['plugin:tinyimage:trash', trashKeyword, trashPage, trashSize],
+  queryFn: () =>
+    fetchTinyImageTrash({
+      page: trashPage.value,
+      size: trashSize.value,
+      keyword: trashKeyword.value,
+    }),
+  enabled: computed(() => activeView.value === 'trash'),
+  keepPreviousData: true,
+})
+
 const statsErrorMessage = computed(() =>
   getApiErrorMessage(statsErrorObj.value, '无法获取压缩数据'),
 )
 const recordsErrorMessage = computed(() =>
   getApiErrorMessage(recordsErrorObj.value, '无法获取压缩记录'),
 )
-const isRefreshing = computed(() => statsFetching.value || recordsFetching.value)
+const trashErrorMessage = computed(() =>
+  getApiErrorMessage(trashErrorObj.value, '无法获取回收站列表'),
+)
+const isRefreshing = computed(
+  () => statsFetching.value || recordsFetching.value || trashFetching.value,
+)
 
 const unprocessedLabel = computed(() => {
   const count = stats.value?.unprocessedLibraryCount ?? 0
@@ -110,6 +156,7 @@ watch(
     if (previous?.processingCount && !current.processingCount) {
       queryClient.invalidateQueries({ queryKey: ['attachments'] })
       queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:records'] })
+      queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:trash'] })
     }
   },
 )
@@ -118,30 +165,35 @@ const invalidateAll = async () => {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:stats'] }),
     queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:records'] }),
+    queryClient.invalidateQueries({ queryKey: ['plugin:tinyimage:trash'] }),
   ])
 }
 
 const handleRefresh = async () => {
-  await Promise.all([refetchStats(), refetchRecords()])
+  const tasks: Array<Promise<unknown>> = [refetchStats(), refetchRecords()]
+  if (activeView.value === 'trash') {
+    tasks.push(refetchTrash())
+  }
+  await Promise.all(tasks)
 }
 
-const openSettings = (tab?: string) => {
-  const targetTab = tab || stats.value?.settingGroup || 'basic'
+const openSettings = () => {
   if (router.hasRoute('PluginDetail')) {
     router.push({
       name: 'PluginDetail',
       params: { name: 'tinyimage' },
-      query: { tab: targetTab },
+      query: { tab: 'basic' },
     })
     return
   }
   router.push({
     path: '/plugins/tinyimage',
-    query: { tab: targetTab },
+    query: { tab: 'basic' },
   })
 }
 
 const handleStatusFilterChange = (next: RecordStatusFilter) => {
+  activeView.value = 'records'
   statusFilter.value = next
   page.value = 1
 }
@@ -154,6 +206,16 @@ const handleKeywordChange = (next: string) => {
 const handlePageSizeChange = (next: number) => {
   size.value = next
   page.value = 1
+}
+
+const handleTrashKeywordChange = (next: string) => {
+  trashKeyword.value = next
+  trashPage.value = 1
+}
+
+const handleTrashPageSizeChange = (next: number) => {
+  trashSize.value = next
+  trashPage.value = 1
 }
 
 const handleTestConnection = async () => {
@@ -189,8 +251,11 @@ const buildScanConfirmDescription = () => {
   if (!current) {
     return '将扫描附件库中所有符合条件的未处理图片并在后台压缩覆盖原文件。'
   }
+  const backupNote = current.backupOriginal
+    ? '压缩前的原图会自动保存到回收站，支持随时恢复。'
+    : '当前未开启原图回收站，覆盖后无法恢复原图。'
   const parts: string[] = [
-    `当前附件库共有 ${current.unprocessedLibraryCount} 张未处理图片将通过 ${current.providerName} 后台压缩并覆盖原文件。`,
+    `当前附件库共有 ${current.unprocessedLibraryCount} 张未处理图片将通过 ${current.providerName} 后台压缩。${backupNote}`,
   ]
   const policies: string[] = []
   if (current.resizeEnabled && (current.maxWidth || current.maxHeight)) {
@@ -302,6 +367,128 @@ const handleRetryOne = async (record: CompressionRecordView) => {
     retryingAttachment.value = null
   }
 }
+
+const executeRestoreOne = async (record: CompressionRecordView) => {
+  const recordName = record.recordName
+  if (!recordName || restoringRecord.value) {
+    return
+  }
+  restoringRecord.value = recordName
+  try {
+    const result = await restoreTinyImageBackups([recordName])
+    if (result.succeeded > 0) {
+      Toast.success(`已恢复原图「${record.displayName || record.attachmentName || recordName}」`)
+    } else if (result.notFound > 0) {
+      Toast.warning('原附件或备份记录已不存在，无法恢复')
+    } else if (result.skipped > 0) {
+      Toast.info('当前图片正在处理中或没有可恢复的原图备份')
+    } else {
+      Toast.error(result.lastError || '恢复原图失败')
+    }
+    await Promise.all([
+      invalidateAll(),
+      queryClient.invalidateQueries({ queryKey: ['attachments'] }),
+    ])
+  } catch (error) {
+    Toast.error(getApiErrorMessage(error, '恢复原图失败'))
+  } finally {
+    restoringRecord.value = null
+  }
+}
+
+const handleRestoreOne = (record: CompressionRecordView) => {
+  if (!record.recordName || restoringRecord.value) {
+    return
+  }
+  const name = record.displayName || record.attachmentName || '该图片'
+  Dialog.warning({
+    title: '确认恢复原图？',
+    description: `将使用回收站中保存的原图覆盖当前压缩文件「${name}」，并恢复附件原始大小与缩略图。恢复后该原图备份会从回收站移除。`,
+    confirmText: '确认恢复',
+    cancelText: '取消',
+    uniqueId: `tinyimage-restore-${record.recordName}`,
+    onConfirm: () => executeRestoreOne(record),
+  })
+}
+
+const executeDeleteBackupOne = async (record: CompressionRecordView) => {
+  const recordName = record.recordName
+  if (!recordName || deletingRecord.value) {
+    return
+  }
+  deletingRecord.value = recordName
+  try {
+    const result = await deleteTinyImageBackups([recordName])
+    if (result.succeeded > 0) {
+      Toast.success(
+        result.bytes > 0
+          ? `已删除原图备份，释放 ${formatBytes(result.bytes)}`
+          : '已删除原图备份',
+      )
+    } else {
+      Toast.info('该备份已不存在')
+    }
+    await invalidateAll()
+  } catch (error) {
+    Toast.error(getApiErrorMessage(error, '删除备份失败'))
+  } finally {
+    deletingRecord.value = null
+  }
+}
+
+const handleDeleteBackupOne = (record: CompressionRecordView) => {
+  if (!record.recordName || deletingRecord.value) {
+    return
+  }
+  const name = record.displayName || record.attachmentName || '该图片'
+  Dialog.warning({
+    title: '确认删除此原图备份？',
+    description: `仅删除回收站中「${name}」的原图备份以释放空间，不影响当前附件与压缩记录，删除后无法再恢复原图。`,
+    confirmText: '确认删除',
+    cancelText: '取消',
+    uniqueId: `tinyimage-delete-backup-${record.recordName}`,
+    onConfirm: () => executeDeleteBackupOne(record),
+  })
+}
+
+const executeEmptyTrash = async () => {
+  if (emptyingTrash.value) {
+    return
+  }
+  emptyingTrash.value = true
+  try {
+    const result = await emptyTinyImageTrash()
+    if (result.deletedCount > 0) {
+      Toast.success(
+        `已清空回收站，删除 ${result.deletedCount} 张原图备份，释放 ${formatBytes(result.freedBytes)}`,
+      )
+    } else {
+      Toast.info('回收站已为空')
+    }
+    trashPage.value = 1
+    await invalidateAll()
+  } catch (error) {
+    Toast.error(getApiErrorMessage(error, '清空回收站失败'))
+  } finally {
+    emptyingTrash.value = false
+  }
+}
+
+const handleEmptyTrash = () => {
+  if (emptyingTrash.value || !stats.value?.backupCount) {
+    return
+  }
+  Dialog.warning({
+    title: '确认清空原图回收站？',
+    description: `将永久删除回收站中的全部 ${stats.value.backupCount} 张原图备份（共 ${formatBytes(
+      stats.value.backupTotalBytes,
+    )}）。已压缩的附件与统计记录不受影响，但清空后无法再恢复这些图片的原图。`,
+    confirmText: '确认清空',
+    cancelText: '取消',
+    uniqueId: 'tinyimage-empty-trash',
+    onConfirm: executeEmptyTrash,
+  })
+}
 </script>
 
 <template>
@@ -332,7 +519,7 @@ const handleRetryOne = async (record: CompressionRecordView) => {
           >
             测试连接
           </VButton>
-          <VButton v-if="canViewPluginSettings" size="sm" @click="openSettings('basic')">
+          <VButton v-if="canViewPluginSettings" size="sm" @click="openSettings">
             <template #icon>
               <IconSettings />
             </template>
@@ -364,7 +551,7 @@ const handleRetryOne = async (record: CompressionRecordView) => {
         :closable="false"
       >
         <template v-if="canViewPluginSettings" #actions>
-          <VButton size="sm" @click="openSettings(stats.settingGroup)">前往配置</VButton>
+          <VButton size="sm" @click="openSettings">前往配置</VButton>
         </template>
       </VAlert>
 
@@ -384,9 +571,7 @@ const handleRetryOne = async (record: CompressionRecordView) => {
           >
             重新测试
           </VButton>
-          <VButton v-if="canViewPluginSettings" size="sm" @click="openSettings(stats.settingGroup)">
-            检查配置
-          </VButton>
+          <VButton v-if="canViewPluginSettings" size="sm" @click="openSettings">检查配置</VButton>
         </template>
       </VAlert>
 
@@ -426,9 +611,42 @@ const handleRetryOne = async (record: CompressionRecordView) => {
           :stats="stats"
           :connection-verified="connectionVerified"
           @filter-failed="handleStatusFilterChange('failed')"
+          @open-trash="activeView = 'trash'"
         />
 
+        <div class="ti-view-tabs" role="tablist" aria-label="页面视图切换">
+          <button
+            type="button"
+            role="tab"
+            class="ti-view-tabs__item"
+            :class="{ 'ti-view-tabs__item--active': activeView === 'records' }"
+            :aria-selected="activeView === 'records'"
+            @click="activeView = 'records'"
+          >
+            <span>压缩记录</span>
+            <span class="ti-view-tabs__badge">{{ stats.totalOperations }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="ti-view-tabs__item"
+            :class="{ 'ti-view-tabs__item--active': activeView === 'trash' }"
+            :aria-selected="activeView === 'trash'"
+            @click="activeView = 'trash'"
+          >
+            <IconDeleteBin class="ti-view-tabs__icon" aria-hidden="true" />
+            <span>原图回收站</span>
+            <span class="ti-view-tabs__badge">
+              {{ stats.backupCount }}
+              <template v-if="stats.backupTotalBytes > 0">
+                · {{ formatBytes(stats.backupTotalBytes) }}
+              </template>
+            </span>
+          </button>
+        </div>
+
         <CompressionRecordList
+          v-if="activeView === 'records'"
           :stats="stats"
           :records-page="recordsPage"
           :is-loading="recordsLoading"
@@ -442,12 +660,40 @@ const handleRetryOne = async (record: CompressionRecordView) => {
           :can-view-attachments="canViewAttachments"
           :retrying-attachment="retryingAttachment"
           :retrying-all-failed="retryingAllFailed"
+          :restoring-record="restoringRecord"
           @update:status-filter="handleStatusFilterChange"
           @update:keyword="handleKeywordChange"
           @update:page="(value: number) => (page = value)"
           @update:size="handlePageSizeChange"
           @retry-one="handleRetryOne"
           @retry-all-failed="handleRetryAllFailed"
+          @restore-one="handleRestoreOne"
+          @refresh="handleRefresh"
+        />
+
+        <TrashBackupList
+          v-else
+          :stats="stats"
+          :trash-page="trashPageData"
+          :is-loading="trashLoading"
+          :is-error="trashError"
+          :error-message="trashErrorMessage"
+          :keyword="trashKeyword"
+          :page="trashPage"
+          :size="trashSize"
+          :can-manage="canManage"
+          :can-view-attachments="canViewAttachments"
+          :can-view-plugin-settings="canViewPluginSettings"
+          :restoring-record="restoringRecord"
+          :deleting-record="deletingRecord"
+          :emptying-trash="emptyingTrash"
+          @update:keyword="handleTrashKeywordChange"
+          @update:page="(value: number) => (trashPage = value)"
+          @update:size="handleTrashPageSizeChange"
+          @restore-one="handleRestoreOne"
+          @delete-one="handleDeleteBackupOne"
+          @empty-trash="handleEmptyTrash"
+          @open-settings="openSettings"
           @refresh="handleRefresh"
         />
       </template>

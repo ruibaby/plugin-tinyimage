@@ -69,6 +69,7 @@ public class CompressionRecordStore {
                     spec.setStartedAt(null);
                     spec.setFinishedAt(null);
                     spec.setDurationMs(null);
+                    spec.setRestoredAt(null);
                     return Mono.just(existing);
                 })
                 .switchIfEmpty(Mono.defer(() -> {
@@ -115,6 +116,38 @@ public class CompressionRecordStore {
             @Nullable String usageMonth,
             @Nullable Instant startedAt,
             Instant finishedAt) {
+        return markCompressed(
+                recordName,
+                providerId,
+                originalSize,
+                compressedSize,
+                originalWidth,
+                originalHeight,
+                compressedWidth,
+                compressedHeight,
+                resized,
+                usageCount,
+                usageMonth,
+                startedAt,
+                finishedAt,
+                null);
+    }
+
+    public Mono<CompressionRecord> markCompressed(
+            String recordName,
+            String providerId,
+            long originalSize,
+            long compressedSize,
+            @Nullable Integer originalWidth,
+            @Nullable Integer originalHeight,
+            @Nullable Integer compressedWidth,
+            @Nullable Integer compressedHeight,
+            boolean resized,
+            @Nullable Integer usageCount,
+            @Nullable String usageMonth,
+            @Nullable Instant startedAt,
+            Instant finishedAt,
+            OriginalBackupStore.@Nullable StoredBackup backup) {
         return updateRecord(recordName, spec -> {
             spec.setProvider(providerId);
             spec.setStatus(CompressionStatus.COMPRESSED);
@@ -127,6 +160,8 @@ public class CompressionRecordStore {
             spec.setCompressedHeight(compressedHeight);
             spec.setResized(resized ? Boolean.TRUE : null);
             applyUsage(spec, usageCount, usageMonth);
+            applyBackup(spec, backup);
+            spec.setRestoredAt(null);
             spec.setErrorCode(null);
             spec.setErrorMessage(null);
             finish(spec, startedAt, finishedAt);
@@ -204,6 +239,25 @@ public class CompressionRecordStore {
         });
     }
 
+    public Mono<CompressionRecord> markRestored(String recordName, Instant restoredAt) {
+        return updateRecord(recordName, spec -> {
+            spec.setStatus(CompressionStatus.RESTORED);
+            spec.setCompressedSize(null);
+            spec.setSavedBytes(0L);
+            spec.setCompressedWidth(null);
+            spec.setCompressedHeight(null);
+            spec.setResized(null);
+            clearBackupFields(spec);
+            spec.setRestoredAt(restoredAt);
+            spec.setErrorCode(null);
+            spec.setErrorMessage(null);
+        });
+    }
+
+    public Mono<CompressionRecord> clearBackup(String recordName) {
+        return updateRecord(recordName, CompressionRecordStore::clearBackupFields);
+    }
+
     public Mono<CompressionRecord> requeueForRecovery(String recordName) {
         return updateRecord(recordName, spec -> {
             spec.setStatus(CompressionStatus.QUEUED);
@@ -227,14 +281,18 @@ public class CompressionRecordStore {
                 .then();
     }
 
-    public Mono<Void> deleteByAttachmentName(String attachmentName) {
+    public Flux<CompressionRecord> listByAttachmentName(String attachmentName) {
         if (!StringUtils.hasText(attachmentName)) {
-            return Mono.empty();
+            return Flux.empty();
         }
         var options = new ListOptions()
                 .setFieldSelector(
                         FieldSelector.of(QueryFactory.equal(CompressionRecord.INDEX_ATTACHMENT_NAME, attachmentName)));
-        return client.listAll(CompressionRecord.class, options, Sort.unsorted())
+        return client.listAll(CompressionRecord.class, options, Sort.unsorted());
+    }
+
+    public Mono<Void> deleteByAttachmentName(String attachmentName) {
+        return listByAttachmentName(attachmentName)
                 .flatMap(record -> client.delete(record).onErrorResume(error -> {
                     log.debug(
                             "Failed to clean up CompressionRecord {} for deleted attachment {}",
@@ -243,6 +301,26 @@ public class CompressionRecordStore {
                     return Mono.empty();
                 }))
                 .then();
+    }
+
+    public Flux<CompressionRecord> listBackups() {
+        var options = new ListOptions()
+                .setFieldSelector(
+                        FieldSelector.of(QueryFactory.equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true")));
+        return client.listAll(CompressionRecord.class, options, Sort.unsorted());
+    }
+
+    public Mono<ListResult<CompressionRecord>> listBackupPage(@Nullable String keyword, int page, int size) {
+        var queries = new ArrayList<Query>();
+        queries.add(QueryFactory.equal(CompressionRecord.INDEX_BACKUP_AVAILABLE, "true"));
+        if (StringUtils.hasText(keyword)) {
+            queries.add(QueryFactory.contains(
+                    CompressionRecord.INDEX_DISPLAY_NAME, keyword.trim().toLowerCase(Locale.ROOT)));
+        }
+        Query combined = queries.size() == 1 ? queries.get(0) : QueryFactory.and(queries);
+        var options = new ListOptions().setFieldSelector(FieldSelector.of(combined));
+        var sort = Sort.by(Sort.Order.desc(CompressionRecord.INDEX_SORT_TIME));
+        return client.listBy(CompressionRecord.class, options, PageRequestImpl.of(page, size, sort));
     }
 
     public Mono<CompressionRecord> find(String recordName) {
@@ -323,6 +401,23 @@ public class CompressionRecordStore {
             spec.setUsageCount(usageCount);
             spec.setUsageMonth(usageMonth);
         }
+    }
+
+    private static void applyBackup(
+            CompressionRecord.CompressionRecordSpec spec, OriginalBackupStore.@Nullable StoredBackup backup) {
+        if (backup != null) {
+            spec.setBackupFileName(backup.fileName());
+            spec.setBackupSize(backup.size());
+            spec.setBackupCreatedAt(backup.createdAt());
+        } else {
+            clearBackupFields(spec);
+        }
+    }
+
+    private static void clearBackupFields(CompressionRecord.CompressionRecordSpec spec) {
+        spec.setBackupFileName(null);
+        spec.setBackupSize(null);
+        spec.setBackupCreatedAt(null);
     }
 
     private static void finish(

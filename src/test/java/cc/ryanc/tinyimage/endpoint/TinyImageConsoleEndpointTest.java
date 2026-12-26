@@ -4,6 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import cc.ryanc.tinyimage.core.AttachmentRestoreService;
 import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.core.EnqueueSummary;
 import cc.ryanc.tinyimage.provider.ConnectionTestResult;
@@ -23,13 +24,16 @@ class TinyImageConsoleEndpointTest {
 
     private CompressionJobService jobService;
 
+    private AttachmentRestoreService restoreService;
+
     private WebTestClient webClient;
 
     @BeforeEach
     void setUp() {
         statsService = mock(TinyImageStatsService.class);
         jobService = mock(CompressionJobService.class);
-        var endpoint = new TinyImageConsoleEndpoint(statsService, jobService);
+        restoreService = mock(AttachmentRestoreService.class);
+        var endpoint = new TinyImageConsoleEndpoint(statsService, jobService, restoreService);
         webClient = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
     }
 
@@ -56,6 +60,10 @@ class TinyImageConsoleEndpointTest {
                 "rate_limited",
                 "限流",
                 null,
+                null,
+                null,
+                null,
+                false,
                 null,
                 null,
                 null);
@@ -133,5 +141,103 @@ class TinyImageConsoleEndpointTest {
                 .isEqualTo(true)
                 .jsonPath("$.usageCount")
                 .isEqualTo(12);
+    }
+
+    @Test
+    void listsRestoresDeletesAndEmptiesTrash() {
+        var view = new CompressionRecordView(
+                "r1",
+                "a1",
+                "hero.png",
+                "image/png",
+                "tinypng",
+                "compressed",
+                2000,
+                500,
+                1500,
+                75.0,
+                null,
+                null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                true,
+                2000L,
+                null,
+                null);
+        when(statsService.listTrash("hero", 1, 20)).thenReturn(Mono.just(new ListResult<>(1, 20, 1, List.of(view))));
+        when(restoreService.restoreRecords(List.of("r1")))
+                .thenReturn(Mono.just(new AttachmentRestoreService.TrashActionSummary(1, 1, 0, 0, 0, 2000, null)));
+        when(restoreService.deleteBackups(List.of("r1")))
+                .thenReturn(Mono.just(new AttachmentRestoreService.TrashActionSummary(1, 1, 0, 0, 0, 2000, null)));
+        when(restoreService.emptyTrash())
+                .thenReturn(Mono.just(new AttachmentRestoreService.EmptyTrashSummary(3, 6000)));
+
+        webClient
+                .get()
+                .uri("/trash?page=1&size=20&keyword=hero")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.total")
+                .isEqualTo(1)
+                .jsonPath("$.items[0].backupAvailable")
+                .isEqualTo(true);
+
+        webClient
+                .post()
+                .uri("/trash/-/restore")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"recordNames\":[\"r1\",\"r1\"]}")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.succeeded")
+                .isEqualTo(1)
+                .jsonPath("$.bytes")
+                .isEqualTo(2000);
+
+        webClient
+                .post()
+                .uri("/trash/-/delete")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"recordNames\":[\"r1\"]}")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.succeeded")
+                .isEqualTo(1);
+
+        webClient
+                .post()
+                .uri("/trash/-/empty")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.deletedCount")
+                .isEqualTo(3)
+                .jsonPath("$.freedBytes")
+                .isEqualTo(6000);
+
+        webClient
+                .post()
+                .uri("/trash/-/restore")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"recordNames\":[]}")
+                .exchange()
+                .expectStatus()
+                .isBadRequest();
     }
 }

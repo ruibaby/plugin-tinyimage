@@ -1,0 +1,23 @@
+package cc.ryanc.tinyimage.core;
+
+import java.nio.file.Path;
+import java.time.Instant;
+import org.jspecify.annotations.Nullable;
+import reactor.core.publisher.Mono;
+
+/**
+ * Stores and retrieves original image backups in the plugin's recycle bin directory so compressed attachments can be
+ * restored later.
+ */
+public interface OriginalBackupStore {
+
+    Mono<StoredBackup> save(String recordName, Path originalFile);
+
+    Mono<Path> resolveReadableBackup(String backupFileName);
+
+    Mono<Void> delete(@Nullable String backupFileName);
+
+    Mono<Void> deleteAll();
+
+    record StoredBackup(String fileName, long size, Instant createdAt) {}
+}

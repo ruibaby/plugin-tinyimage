@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   filterFailed: []
+  openTrash: []
 }>()
 
 const optimizedCount = computed(() =>
@@ -58,6 +59,7 @@ const providerStatus = computed(() => {
 const policyChips = computed(() => {
   const chips: string[] = [
     props.stats.autoCompress ? '自动压缩：开' : '自动压缩：关',
+    props.stats.backupOriginal ? '原图回收站：开' : '原图回收站：关',
     `并发 ${props.stats.maxConcurrency}`,
   ]
   if (props.stats.resizeEnabled && (props.stats.maxWidth || props.stats.maxHeight)) {
@@ -183,6 +185,14 @@ const policyChips = computed(() => {
 
       <div class="ti-policy-chips">
         <span v-for="chip in policyChips" :key="chip" class="ti-chip">{{ chip }}</span>
+        <button
+          v-if="stats.backupCount > 0"
+          type="button"
+          class="ti-chip ti-chip--action"
+          @click="emit('openTrash')"
+        >
+          回收站 {{ stats.backupCount }} 张 · {{ formatBytes(stats.backupTotalBytes) }}
+        </button>
       </div>
     </VCard>
   </div>

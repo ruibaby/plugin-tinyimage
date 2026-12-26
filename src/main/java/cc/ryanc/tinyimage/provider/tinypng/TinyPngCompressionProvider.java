@@ -21,7 +21,6 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 @Component
@@ -53,11 +52,6 @@ public class TinyPngCompressionProvider implements CompressionProvider {
     @Override
     public String displayName() {
         return "TinyPNG";
-    }
-
-    @Override
-    public String settingGroup() {
-        return TinyPngSettings.SETTING_GROUP;
     }
 
     @Override
@@ -226,20 +220,7 @@ public class TinyPngCompressionProvider implements CompressionProvider {
     }
 
     private Mono<TinyPngSettings> resolveTinyPngConfig() {
-        return settingsService
-                .getGroupSettings(TinyPngSettings.SETTING_GROUP, TinyPngSettings.class, new TinyPngSettings())
-                .flatMap(config -> {
-                    if (StringUtils.hasText(config.getApiKeySecretName())) {
-                        return Mono.just(config);
-                    }
-                    // Fallback to legacy basic.apiKeySecretName for seamless upgrade.
-                    return settingsService.getSettings().map(basic -> {
-                        if (StringUtils.hasText(basic.getApiKeySecretName())) {
-                            config.setApiKeySecretName(basic.getApiKeySecretName());
-                        }
-                        return config;
-                    });
-                });
+        return settingsService.getProviderSettings(ID, TinyPngSettings.class, new TinyPngSettings());
     }
 
     static TinyPngClient.@Nullable ResizeSpec buildResizeSpec(
@@ -276,7 +257,7 @@ public class TinyPngCompressionProvider implements CompressionProvider {
     private static ProviderHealth toHealth(ConfigurationStatus status) {
         return switch (status) {
             case READY -> ProviderHealth.ready();
-            case NOT_CONFIGURED -> ProviderHealth.of(status, "尚未在 TinyPNG 选项卡中配置 API Key");
+            case NOT_CONFIGURED -> ProviderHealth.of(status, "尚未配置 TinyPNG API Key");
             case SECRET_MISSING -> ProviderHealth.of(status, "TinyPNG API Key 所属 Secret 不存在");
             case SECRET_INVALID -> ProviderHealth.of(status, "Secret 中缺少有效的 apiKey 字段");
             case SECRET_READ_FAILED -> ProviderHealth.of(status, "无法读取 TinyPNG API Key 所属 Secret");

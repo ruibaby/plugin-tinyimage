@@ -5,6 +5,7 @@ import static org.springdoc.core.fn.builders.parameter.Builder.parameterBuilder;
 import static org.springdoc.core.fn.builders.requestbody.Builder.requestBodyBuilder;
 import static org.springframework.web.reactive.function.server.RequestPredicates.contentType;
 
+import cc.ryanc.tinyimage.core.AttachmentRestoreService;
 import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.core.EnqueueSummary;
 import cc.ryanc.tinyimage.provider.CompressionException;
@@ -40,6 +41,8 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
     private final TinyImageStatsService statsService;
 
     private final CompressionJobService jobService;
+
+    private final AttachmentRestoreService restoreService;
 
     @Override
     public RouterFunction<ServerResponse> endpoint() {
@@ -91,6 +94,56 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                                         .description("Filter by attachment display name."))
                                 .response(responseBuilder()
                                         .implementation(ListResult.generateGenericClass(CompressionRecordView.class))))
+                .GET(
+                        "/trash",
+                        this::listTrash,
+                        builder -> builder.operationId("ListTinyImageTrash")
+                                .tag(TAG)
+                                .description("List paginated original image backups in the TinyImage recycle bin.")
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("page")
+                                        .required(false)
+                                        .description("1-based page number."))
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("size")
+                                        .required(false)
+                                        .description("Page size, from 1 to 100."))
+                                .parameter(parameterBuilder()
+                                        .in(ParameterIn.QUERY)
+                                        .name("keyword")
+                                        .required(false)
+                                        .description("Filter by attachment display name."))
+                                .response(responseBuilder()
+                                        .implementation(ListResult.generateGenericClass(CompressionRecordView.class))))
+                .POST(
+                        "/trash/-/restore",
+                        contentType(MediaType.APPLICATION_JSON),
+                        this::restoreTrash,
+                        builder -> builder.operationId("RestoreTinyImageTrash")
+                                .tag(TAG)
+                                .description("Restore original image files from the recycle bin.")
+                                .requestBody(
+                                        requestBodyBuilder().required(true).implementation(TrashRecordsRequest.class))
+                                .response(responseBuilder().implementation(TrashActionResponse.class)))
+                .POST(
+                        "/trash/-/delete",
+                        contentType(MediaType.APPLICATION_JSON),
+                        this::deleteTrash,
+                        builder -> builder.operationId("DeleteTinyImageTrash")
+                                .tag(TAG)
+                                .description("Delete selected original image backups from the recycle bin.")
+                                .requestBody(
+                                        requestBodyBuilder().required(true).implementation(TrashRecordsRequest.class))
+                                .response(responseBuilder().implementation(TrashActionResponse.class)))
+                .POST(
+                        "/trash/-/empty",
+                        this::emptyTrash,
+                        builder -> builder.operationId("EmptyTinyImageTrash")
+                                .tag(TAG)
+                                .description("Delete all original image backups in the recycle bin.")
+                                .response(responseBuilder().implementation(EmptyTrashResponse.class)))
                 .POST(
                         "/attachments/-/compress",
                         contentType(MediaType.APPLICATION_JSON),
@@ -209,6 +262,72 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                 .testActiveProviderConnection()
                 .onErrorMap(CompressionException.class, error -> new ServerWebInputException(error.getMessage()))
                 .flatMap(result -> ServerResponse.ok().bodyValue(result));
+    }
+
+    private Mono<ServerResponse> listTrash(ServerRequest request) {
+        Integer page;
+        Integer size;
+        try {
+            page = request.queryParam("page").map(Integer::valueOf).orElse(null);
+            size = request.queryParam("size").map(Integer::valueOf).orElse(null);
+        } catch (NumberFormatException error) {
+            return Mono.error(new ServerWebInputException("分页参数无效"));
+        }
+        var keyword = request.queryParam("keyword").orElse(null);
+        return statsService
+                .listTrash(keyword, page, size)
+                .flatMap(result -> ServerResponse.ok().bodyValue(result));
+    }
+
+    private Mono<ServerResponse> restoreTrash(ServerRequest request) {
+        return parseRecordNames(request)
+                .flatMap(restoreService::restoreRecords)
+                .map(TinyImageConsoleEndpoint::toTrashActionResponse)
+                .flatMap(response -> ServerResponse.ok().bodyValue(response));
+    }
+
+    private Mono<ServerResponse> deleteTrash(ServerRequest request) {
+        return parseRecordNames(request)
+                .flatMap(restoreService::deleteBackups)
+                .map(TinyImageConsoleEndpoint::toTrashActionResponse)
+                .flatMap(response -> ServerResponse.ok().bodyValue(response));
+    }
+
+    private Mono<ServerResponse> emptyTrash(ServerRequest request) {
+        return restoreService
+                .emptyTrash()
+                .map(summary -> new EmptyTrashResponse(summary.deletedCount(), summary.freedBytes()))
+                .flatMap(response -> ServerResponse.ok().bodyValue(response));
+    }
+
+    private Mono<List<String>> parseRecordNames(ServerRequest request) {
+        return request.bodyToMono(TrashRecordsRequest.class)
+                .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空")))
+                .flatMap(payload -> {
+                    var rawNames = payload.recordNames() == null ? List.<String>of() : payload.recordNames();
+                    if (rawNames.size() > MAX_ATTACHMENT_NAMES) {
+                        return Mono.error(new ServerWebInputException("单次最多处理 " + MAX_ATTACHMENT_NAMES + " 条备份记录"));
+                    }
+                    var names = new ArrayList<>(new LinkedHashSet<>(rawNames.stream()
+                            .filter(name -> name != null && !name.isBlank())
+                            .map(String::trim)
+                            .toList()));
+                    if (names.isEmpty()) {
+                        return Mono.error(new ServerWebInputException("请选择需要处理的备份记录"));
+                    }
+                    return Mono.just(names);
+                });
+    }
+
+    private static TrashActionResponse toTrashActionResponse(AttachmentRestoreService.TrashActionSummary summary) {
+        return new TrashActionResponse(
+                summary.total(),
+                summary.succeeded(),
+                summary.skipped(),
+                summary.notFound(),
+                summary.failed(),
+                summary.bytes(),
+                summary.lastError());
     }
 
     private static CompressAttachmentsResponse toResponse(boolean scanAll, EnqueueSummary summary) {

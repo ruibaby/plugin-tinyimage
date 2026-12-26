@@ -57,6 +57,8 @@ vi.mock('@halo-dev/components', async () => {
     },
     IconArrowRight: passThrough('IconArrowRight'),
     IconClose: passThrough('IconClose'),
+    IconDeleteBin: passThrough('IconDeleteBin'),
+    IconHistoryLine: passThrough('IconHistoryLine'),
     IconImageAddLine: passThrough('IconImageAddLine'),
     IconRefreshLine: passThrough('IconRefreshLine'),
     IconSearch: passThrough('IconSearch'),
@@ -77,7 +79,6 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
   return {
     providerId: 'tinypng',
     providerName: 'TinyPNG',
-    settingGroup: 'tinypng',
     configured: true,
     configurationCode: 'ready',
     configurationMessage: '',
@@ -91,6 +92,7 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     },
     availableProviders: [],
     autoCompress: true,
+    backupOriginal: true,
     maxConcurrency: 2,
     minFileSizeKb: 50,
     enabledMediaTypes: ['image/png', 'image/jpeg', 'image/webp'],
@@ -103,9 +105,12 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     compressedCount: 7,
     skippedCount: 1,
     failedCount: 2,
+    restoredCount: 0,
     processingCount: 0,
     queuedCount: 0,
     runningCount: 0,
+    backupCount: 2,
+    backupTotalBytes: 3 * 1024 * 1024,
     eligibleLibraryCount: 20,
     unprocessedLibraryCount: 12,
     savedBytes: 4 * 1024 * 1024,
@@ -152,6 +157,9 @@ function makeRecordsPage(): CompressionRecordListResult {
         resized: true,
         finishedAt: '2026-12-26T08:00:00Z',
         durationMs: 1200,
+        backupAvailable: true,
+        backupSize: 2048 * 1024,
+        backupCreatedAt: '2026-12-26T08:00:00Z',
       },
       {
         recordName: 'r2',
@@ -185,6 +193,17 @@ describe('TinyImageOverview', () => {
   async function mountOverview(stats = makeStats()) {
     vi.spyOn(api, 'fetchTinyImageStats').mockResolvedValue(stats)
     vi.spyOn(api, 'fetchTinyImageRecords').mockResolvedValue(makeRecordsPage())
+    vi.spyOn(api, 'fetchTinyImageTrash').mockResolvedValue({
+      page: 1,
+      size: 20,
+      total: 1,
+      totalPages: 1,
+      first: true,
+      last: true,
+      hasNext: false,
+      hasPrevious: false,
+      items: [makeRecordsPage().items[0]!],
+    })
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -301,5 +320,80 @@ describe('TinyImageOverview', () => {
 
     expect(cancelSpy).toHaveBeenCalled()
     expect(Toast.info).toHaveBeenCalled()
+  })
+
+  it('opens recycle bin view and confirms restore, delete backup, and empty trash', async () => {
+    const restoreSpy = vi.spyOn(api, 'restoreTinyImageBackups').mockResolvedValue({
+      total: 1,
+      succeeded: 1,
+      skipped: 0,
+      notFound: 0,
+      failed: 0,
+      bytes: 2048 * 1024,
+    })
+    const deleteSpy = vi.spyOn(api, 'deleteTinyImageBackups').mockResolvedValue({
+      total: 1,
+      succeeded: 1,
+      skipped: 0,
+      notFound: 0,
+      failed: 0,
+      bytes: 2048 * 1024,
+    })
+    const emptySpy = vi.spyOn(api, 'emptyTinyImageTrash').mockResolvedValue({
+      deletedCount: 2,
+      freedBytes: 3 * 1024 * 1024,
+    })
+
+    const { wrapper } = await mountOverview()
+
+    const trashTab = wrapper
+      .findAll('button[role="tab"]')
+      .find((btn) => btn.text().includes('原图回收站'))
+    expect(trashTab).toBeDefined()
+    await trashTab!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('当前保留 2 张原图备份')
+    expect(wrapper.text()).toContain('hero.png')
+
+    const restoreBtn = wrapper.findAll('button').find((btn) => btn.text().includes('恢复原图'))
+    expect(restoreBtn).toBeDefined()
+    await restoreBtn!.trigger('click')
+    const restoreCalls = vi.mocked(Dialog.warning).mock.calls
+    const restoreDialogArgs = restoreCalls[restoreCalls.length - 1]?.[0] as {
+      title: string
+      onConfirm: () => Promise<void>
+    }
+    expect(restoreDialogArgs.title).toBe('确认恢复原图？')
+    await restoreDialogArgs.onConfirm()
+    await flushPromises()
+    expect(restoreSpy).toHaveBeenCalledWith(['r1'])
+    expect(Toast.success).toHaveBeenCalled()
+
+    const deleteBtn = wrapper.findAll('button').find((btn) => btn.text().includes('删除备份'))
+    expect(deleteBtn).toBeDefined()
+    await deleteBtn!.trigger('click')
+    const deleteCalls = vi.mocked(Dialog.warning).mock.calls
+    const deleteDialogArgs = deleteCalls[deleteCalls.length - 1]?.[0] as {
+      title: string
+      onConfirm: () => Promise<void>
+    }
+    expect(deleteDialogArgs.title).toBe('确认删除此原图备份？')
+    await deleteDialogArgs.onConfirm()
+    await flushPromises()
+    expect(deleteSpy).toHaveBeenCalledWith(['r1'])
+
+    const emptyBtn = wrapper.findAll('button').find((btn) => btn.text().includes('清空回收站'))
+    expect(emptyBtn).toBeDefined()
+    await emptyBtn!.trigger('click')
+    const emptyCalls = vi.mocked(Dialog.warning).mock.calls
+    const emptyDialogArgs = emptyCalls[emptyCalls.length - 1]?.[0] as {
+      title: string
+      onConfirm: () => Promise<void>
+    }
+    expect(emptyDialogArgs.title).toBe('确认清空原图回收站？')
+    await emptyDialogArgs.onConfirm()
+    await flushPromises()
+    expect(emptySpy).toHaveBeenCalled()
   })
 })

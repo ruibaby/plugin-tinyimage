@@ -90,6 +90,8 @@ export function recordStatusView(status: string): {
       return { label: '未减小', color: 'neutral', animate: false }
     case 'failed':
       return { label: '失败', color: 'danger', animate: false }
+    case 'restored':
+      return { label: '已恢复', color: 'info', animate: false }
     case 'queued':
       return { label: '排队中', color: 'warning', animate: true }
     case 'running':

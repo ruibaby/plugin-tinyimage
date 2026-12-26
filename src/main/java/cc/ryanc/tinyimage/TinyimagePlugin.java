@@ -2,11 +2,13 @@ package cc.ryanc.tinyimage;
 
 import cc.ryanc.tinyimage.core.AttachmentAutoCompressionTrigger;
 import cc.ryanc.tinyimage.core.CompressionJobService;
+import cc.ryanc.tinyimage.core.OriginalBackupStore;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
 import java.time.Instant;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import run.halo.app.extension.Scheme;
 import run.halo.app.extension.SchemeManager;
 import run.halo.app.extension.index.IndexSpecs;
@@ -33,15 +35,19 @@ public class TinyimagePlugin extends BasePlugin {
 
     private final AttachmentAutoCompressionTrigger autoCompressionTrigger;
 
+    private final OriginalBackupStore originalBackupStore;
+
     public TinyimagePlugin(
             PluginContext pluginContext,
             SchemeManager schemeManager,
             CompressionJobService compressionJobService,
-            AttachmentAutoCompressionTrigger autoCompressionTrigger) {
+            AttachmentAutoCompressionTrigger autoCompressionTrigger,
+            OriginalBackupStore originalBackupStore) {
         super(pluginContext);
         this.schemeManager = schemeManager;
         this.compressionJobService = compressionJobService;
         this.autoCompressionTrigger = autoCompressionTrigger;
+        this.originalBackupStore = originalBackupStore;
     }
 
     @Override
@@ -58,6 +64,16 @@ public class TinyimagePlugin extends BasePlugin {
         compressionJobService.stop();
         schemeManager.unregister(Scheme.buildFromType(CompressionRecord.class));
         log.info("TinyImage plugin stopped");
+    }
+
+    @Override
+    public void delete() {
+        try {
+            originalBackupStore.deleteAll().block();
+        } catch (RuntimeException error) {
+            log.warn("Failed to clean up TinyImage recycle bin during plugin deletion: {}", error.getMessage());
+        }
+        log.info("TinyImage plugin deleted");
     }
 
     static void configureCompressionRecordIndexes(IndexSpecs<CompressionRecord> indexSpecs) {
@@ -91,5 +107,12 @@ public class TinyimagePlugin extends BasePlugin {
         indexSpecs.add(IndexSpecs.<CompressionRecord, Instant>single(CompressionRecord.INDEX_SORT_TIME, Instant.class)
                 .nullable(true)
                 .indexFunc(CompressionRecord::resolveSortTime));
+        indexSpecs.add(
+                IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_BACKUP_AVAILABLE, String.class)
+                        .nullable(true)
+                        .indexFunc(record -> record.getSpec() != null
+                                        && StringUtils.hasText(record.getSpec().getBackupFileName())
+                                ? "true"
+                                : null));
     }
 }

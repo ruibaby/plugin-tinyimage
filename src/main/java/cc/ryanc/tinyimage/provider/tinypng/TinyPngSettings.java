@@ -6,8 +6,6 @@ import org.jspecify.annotations.Nullable;
 @Data
 public class TinyPngSettings {
 
-    public static final String SETTING_GROUP = "tinypng";
-
     public static final String API_KEY_FIELD = "apiKey";
 
     public static final int DEFAULT_MONTHLY_QUOTA_LIMIT = 500;

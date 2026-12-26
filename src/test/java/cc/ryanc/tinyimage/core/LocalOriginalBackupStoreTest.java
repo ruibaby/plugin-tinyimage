@@ -1,0 +1,96 @@
+package cc.ryanc.tinyimage.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.env.MockEnvironment;
+import run.halo.app.plugin.PluginsRootGetter;
+
+class LocalOriginalBackupStoreTest {
+
+    @TempDir
+    Path tempDir;
+
+    private Path pluginsRoot;
+
+    private LocalOriginalBackupStore store;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        pluginsRoot = tempDir.resolve("workdir/plugins");
+        Files.createDirectories(pluginsRoot);
+        var pluginsRootGetter = mock(PluginsRootGetter.class);
+        when(pluginsRootGetter.get()).thenReturn(pluginsRoot);
+        store = new LocalOriginalBackupStore(new MockEnvironment(), pluginsRootGetter, null);
+    }
+
+    @Test
+    void savesResolvesDeletesAndEmptiesBackupsUnderPluginTrashDirectory() throws IOException {
+        var source = tempDir.resolve("original.png");
+        Files.writeString(source, "original-bytes");
+
+        var stored = store.save("rec-1", source).block();
+        assertThat(stored).isNotNull();
+        assertThat(stored.fileName()).isEqualTo("rec-1.orig");
+        assertThat(stored.size()).isEqualTo("original-bytes".length());
+
+        var resolved = store.resolveReadableBackup(stored.fileName()).block();
+        assertThat(resolved).isNotNull();
+        assertThat(resolved).startsWith(pluginsRoot.resolve("tinyimage/trash").toRealPath());
+        assertThat(Files.readString(resolved)).isEqualTo("original-bytes");
+
+        var stored2 = store.save("rec-2", source).block();
+        assertThat(stored2).isNotNull();
+
+        store.delete(stored.fileName()).block();
+        assertThatThrownBy(() -> store.resolveReadableBackup(stored.fileName()).block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.BACKUP_NOT_FOUND));
+
+        store.deleteAll().block();
+        assertThatThrownBy(() -> store.resolveReadableBackup(stored2.fileName()).block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.BACKUP_NOT_FOUND));
+    }
+
+    @Test
+    void rejectsPathTraversalAndSymlinkEscapes() throws IOException {
+        var outside = tempDir.resolve("secret.txt");
+        Files.writeString(outside, "top-secret");
+
+        assertThatThrownBy(() -> store.resolveReadableBackup("../secret.txt").block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.PATH_UNSAFE));
+
+        assertThatThrownBy(() -> store.save("../escape", outside).block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.PATH_UNSAFE));
+
+        var trashDir = pluginsRoot.resolve("tinyimage/trash");
+        Files.createDirectories(trashDir);
+        var link = trashDir.resolve("escape.orig");
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (UnsupportedOperationException error) {
+            return;
+        }
+        assertThatThrownBy(() -> store.resolveReadableBackup("escape.orig").block())
+                .isInstanceOfSatisfying(
+                        CompressionException.class,
+                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.PATH_UNSAFE));
+    }
+}

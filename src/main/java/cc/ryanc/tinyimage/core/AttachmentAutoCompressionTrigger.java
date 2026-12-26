@@ -33,6 +33,8 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
 
     private final CompressionRecordStore recordStore;
 
+    private final OriginalBackupStore originalBackupStore;
+
     private final Duration settleDelay;
 
     private final Set<Disposable.Swap> activeDisposables = ConcurrentHashMap.newKeySet();
@@ -46,8 +48,9 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
             ReactiveExtensionClient client,
             CompressionJobService jobService,
             AttachmentContentStore contentStore,
-            CompressionRecordStore recordStore) {
-        this(client, jobService, contentStore, recordStore, DEFAULT_SETTLE_DELAY);
+            CompressionRecordStore recordStore,
+            OriginalBackupStore originalBackupStore) {
+        this(client, jobService, contentStore, recordStore, originalBackupStore, DEFAULT_SETTLE_DELAY);
     }
 
     AttachmentAutoCompressionTrigger(
@@ -55,11 +58,13 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
             CompressionJobService jobService,
             AttachmentContentStore contentStore,
             CompressionRecordStore recordStore,
+            OriginalBackupStore originalBackupStore,
             Duration settleDelay) {
         this.client = client;
         this.jobService = jobService;
         this.contentStore = contentStore;
         this.recordStore = recordStore;
+        this.originalBackupStore = originalBackupStore;
         this.settleDelay = settleDelay;
     }
 
@@ -108,8 +113,16 @@ public class AttachmentAutoCompressionTrigger implements Watcher {
         if (!StringUtils.hasText(name)) {
             return;
         }
+        var cleanup = recordStore
+                .listByAttachmentName(name)
+                .flatMap(record -> {
+                    var backupFile =
+                            record.getSpec() == null ? null : record.getSpec().getBackupFileName();
+                    return originalBackupStore.delete(backupFile).onErrorResume(ignored -> Mono.empty());
+                })
+                .then(recordStore.deleteByAttachmentName(name));
         trackSubscription(
-                recordStore.deleteByAttachmentName(name),
+                cleanup,
                 error -> log.warn(
                         "Failed to clean up compression records for deleted attachment {}: {}",
                         name,

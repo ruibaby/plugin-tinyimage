@@ -8,13 +8,13 @@ import org.jspecify.annotations.Nullable;
 public record TinyImageStats(
         String providerId,
         String providerName,
-        String settingGroup,
         boolean configured,
         String configurationCode,
         String configurationMessage,
         @Nullable ProviderCapabilities capabilities,
         List<ProviderSummary> availableProviders,
         boolean autoCompress,
+        boolean backupOriginal,
         int maxConcurrency,
         long minFileSizeKb,
         List<String> enabledMediaTypes,
@@ -27,9 +27,12 @@ public record TinyImageStats(
         long compressedCount,
         long skippedCount,
         long failedCount,
+        long restoredCount,
         long processingCount,
         long queuedCount,
         long runningCount,
+        long backupCount,
+        long backupTotalBytes,
         long eligibleLibraryCount,
         long unprocessedLibraryCount,
         long savedBytes,
@@ -44,8 +47,7 @@ public record TinyImageStats(
         Instant generatedAt,
         List<CompressionRecordView> records) {
 
-    public record ProviderSummary(
-            String id, String displayName, String settingGroup, ProviderCapabilities capabilities) {}
+    public record ProviderSummary(String id, String displayName, ProviderCapabilities capabilities) {}
 
     public record FormatBreakdown(
             String mediaType, long count, long originalBytes, long savedBytes, double savedPercent) {}

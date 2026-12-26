@@ -23,14 +23,23 @@ public class CompressionRecord extends AbstractExtension {
     public static final String INDEX_STATUS = "spec.status";
     public static final String INDEX_USAGE_MONTH = "spec.usageMonth";
     public static final String INDEX_SORT_TIME = "spec.sortTime";
+    public static final String INDEX_BACKUP_AVAILABLE = "spec.backupAvailable";
 
     private CompressionRecordSpec spec;
 
     @Nullable
     public Instant resolveSortTime() {
         if (spec != null) {
-            if (spec.getFinishedAt() != null) {
-                return spec.getFinishedAt();
+            Instant latest = null;
+            if (spec.getRestoredAt() != null) {
+                latest = spec.getRestoredAt();
+            }
+            if (spec.getFinishedAt() != null
+                    && (latest == null || spec.getFinishedAt().isAfter(latest))) {
+                latest = spec.getFinishedAt();
+            }
+            if (latest != null) {
+                return latest;
             }
             if (spec.getStartedAt() != null) {
                 return spec.getStartedAt();
@@ -86,5 +95,13 @@ public class CompressionRecord extends AbstractExtension {
         private Instant finishedAt;
 
         private Long durationMs;
+
+        private String backupFileName;
+
+        private Long backupSize;
+
+        private Instant backupCreatedAt;
+
+        private Instant restoredAt;
     }
 }

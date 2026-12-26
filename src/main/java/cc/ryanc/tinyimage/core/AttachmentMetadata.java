@@ -124,6 +124,24 @@ public final class AttachmentMetadata {
         attachment.getMetadata().setAnnotations(annotations);
     }
 
+    public static void clear(Attachment attachment) {
+        if (attachment == null
+                || attachment.getMetadata() == null
+                || attachment.getMetadata().getAnnotations() == null) {
+            return;
+        }
+        var annotations = mutableAnnotations(attachment);
+        annotations.remove(STATUS);
+        annotations.remove(PROVIDER);
+        annotations.remove(ORIGINAL_SIZE);
+        annotations.remove(SAVED_BYTES);
+        annotations.remove(COMPRESSED_AT);
+        annotations.remove(RESIZED);
+        annotations.remove(ERROR_CODE);
+        annotations.remove(ERROR_MESSAGE);
+        attachment.getMetadata().setAnnotations(annotations);
+    }
+
     public static String sanitizeMessage(@Nullable String message) {
         if (!StringUtils.hasText(message)) {
             return "";

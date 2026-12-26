@@ -1,0 +1,294 @@
+package cc.ryanc.tinyimage.core;
+
+import cc.ryanc.tinyimage.extension.CompressionRecord;
+import cc.ryanc.tinyimage.provider.CompressionErrorCodes;
+import cc.ryanc.tinyimage.provider.CompressionException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.extension.ReactiveExtensionClient;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AttachmentRestoreService {
+
+    private static final int BATCH_CONCURRENCY = 4;
+
+    private final ReactiveExtensionClient client;
+
+    private final ExtensionUpdateHelper updateHelper;
+
+    private final CompressionJobService jobService;
+
+    private final AttachmentContentStore contentStore;
+
+    private final CompressionRecordStore recordStore;
+
+    private final OriginalBackupStore originalBackupStore;
+
+    public Mono<TrashActionSummary> restoreRecords(List<String> recordNames) {
+        return Flux.fromIterable(recordNames)
+                .flatMapSequential(this::restoreOne, BATCH_CONCURRENCY)
+                .collectList()
+                .map(TrashActionSummary::fromOutcomes);
+    }
+
+    public Mono<TrashActionSummary> deleteBackups(List<String> recordNames) {
+        return Flux.fromIterable(recordNames)
+                .flatMapSequential(this::deleteOneBackup, BATCH_CONCURRENCY)
+                .collectList()
+                .map(TrashActionSummary::fromOutcomes);
+    }
+
+    public Mono<EmptyTrashSummary> emptyTrash() {
+        return recordStore
+                .listBackups()
+                .collectList()
+                .flatMap(records -> Flux.fromIterable(records)
+                        .flatMap(this::clearRecordBackup, BATCH_CONCURRENCY)
+                        .reduce(new long[] {0L, 0L}, (acc, freedBytes) -> {
+                            acc[0]++;
+                            acc[1] += freedBytes;
+                            return acc;
+                        })
+                        .flatMap(acc ->
+                                originalBackupStore.deleteAll().thenReturn(new EmptyTrashSummary(acc[0], acc[1]))));
+    }
+
+    private Mono<Long> clearRecordBackup(CompressionRecord record) {
+        var recordName = record.getMetadata().getName();
+        var spec = record.getSpec();
+        var backupFile = spec == null ? null : spec.getBackupFileName();
+        long size = spec == null || spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
+        return originalBackupStore
+                .delete(backupFile)
+                .then(recordStore.clearBackup(recordName))
+                .thenReturn(size);
+    }
+
+    private Mono<ItemOutcome> deleteOneBackup(String recordName) {
+        return recordStore
+                .find(recordName)
+                .switchIfEmpty(Mono.just(new CompressionRecord()))
+                .flatMap(record -> {
+                    if (record.getMetadata() == null
+                            || !StringUtils.hasText(record.getMetadata().getName())) {
+                        return Mono.just(ItemOutcome.notFound());
+                    }
+                    var spec = record.getSpec();
+                    var backupFile = spec == null ? null : spec.getBackupFileName();
+                    if (!StringUtils.hasText(backupFile)) {
+                        return Mono.just(ItemOutcome.skipped());
+                    }
+                    long size = spec.getBackupSize() == null ? 0L : Math.max(0L, spec.getBackupSize());
+                    return originalBackupStore
+                            .delete(backupFile)
+                            .then(recordStore.clearBackup(recordName))
+                            .thenReturn(ItemOutcome.succeeded(size));
+                })
+                .onErrorResume(error -> {
+                    log.warn("Failed to delete backup for record {}: {}", recordName, error.getMessage());
+                    return Mono.just(ItemOutcome.failed(error.getMessage()));
+                });
+    }
+
+    private Mono<ItemOutcome> restoreOne(String recordName) {
+        return recordStore
+                .find(recordName)
+                .switchIfEmpty(Mono.just(new CompressionRecord()))
+                .flatMap(record -> {
+                    if (record.getMetadata() == null
+                            || !StringUtils.hasText(record.getMetadata().getName())) {
+                        return Mono.just(ItemOutcome.notFound());
+                    }
+                    var spec = record.getSpec();
+                    if (spec == null
+                            || !StringUtils.hasText(spec.getBackupFileName())
+                            || !StringUtils.hasText(spec.getAttachmentName())) {
+                        return Mono.just(ItemOutcome.skipped());
+                    }
+                    var attachmentName = spec.getAttachmentName();
+                    var backupFileName = spec.getBackupFileName();
+                    if (!jobService.tryAcquireAttachment(attachmentName)) {
+                        return Mono.just(ItemOutcome.skipped());
+                    }
+                    return performRestore(recordName, attachmentName, backupFileName)
+                            .doFinally(signal -> jobService.releaseAttachment(attachmentName));
+                });
+    }
+
+    private Mono<ItemOutcome> performRestore(String recordName, String attachmentName, String backupFileName) {
+        return originalBackupStore
+                .resolveReadableBackup(backupFileName)
+                .onErrorResume(
+                        error -> error instanceof CompressionException ce
+                                && CompressionErrorCodes.BACKUP_NOT_FOUND.equals(ce.getCode()),
+                        error -> recordStore
+                                .clearBackup(recordName)
+                                .onErrorResume(ignored -> Mono.empty())
+                                .then(Mono.error(error)))
+                .flatMap(backupPath -> readFileSize(backupPath)
+                        .flatMap(backupSize -> client.fetch(Attachment.class, attachmentName)
+                                .switchIfEmpty(Mono.error(new CompressionException(
+                                        CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
+                                        CompressionException.ErrorScope.ATTACHMENT,
+                                        "原附件已不存在")))
+                                .flatMap(attachment -> {
+                                    if (!contentStore.supports(attachment)) {
+                                        return Mono.error(new CompressionException(
+                                                CompressionErrorCodes.STORAGE_UNSUPPORTED,
+                                                CompressionException.ErrorScope.ATTACHMENT,
+                                                "当前存储策略不支持恢复原图"));
+                                    }
+                                    return contentStore
+                                            .resolveReadableFile(attachment)
+                                            .flatMap(target -> contentStore
+                                                    .createBackup(target)
+                                                    .flatMap(rollbackCopy -> {
+                                                        var commit = contentStore
+                                                                .replaceFile(target, backupPath)
+                                                                .then(updateAttachmentRestored(
+                                                                        attachmentName, target, backupSize));
+                                                        return commit.onErrorResume(error -> contentStore
+                                                                        .restoreBackup(target, rollbackCopy)
+                                                                        .onErrorResume(restoreError -> {
+                                                                            log.error(
+                                                                                    "Failed to roll back attachment during restore",
+                                                                                    restoreError);
+                                                                            return Mono.empty();
+                                                                        })
+                                                                        .then(Mono.error(error)))
+                                                                .then(contentStore
+                                                                        .invalidateDerivedAssets(target)
+                                                                        .onErrorResume(ignored -> Mono.empty()))
+                                                                .doFinally(signal ->
+                                                                        contentStore.deleteQuietly(rollbackCopy));
+                                                    }));
+                                })
+                                .then(Mono.defer(() -> originalBackupStore
+                                        .delete(backupFileName)
+                                        .onErrorResume(error -> {
+                                            log.warn(
+                                                    "Failed to remove consumed backup {}: {}",
+                                                    backupFileName,
+                                                    error.getMessage());
+                                            return Mono.empty();
+                                        })))
+                                .then(Mono.defer(() -> recordStore.markRestored(recordName, Instant.now())))
+                                .thenReturn(ItemOutcome.succeeded(backupSize))))
+                .onErrorResume(error -> {
+                    if (error instanceof CompressionException ce
+                            && CompressionErrorCodes.ATTACHMENT_NOT_FOUND.equals(ce.getCode())) {
+                        return Mono.just(ItemOutcome.notFound());
+                    }
+                    log.warn("Failed to restore original image for record {}: {}", recordName, error.getMessage());
+                    return Mono.just(ItemOutcome.failed(error.getMessage()));
+                });
+    }
+
+    private Mono<Attachment> updateAttachmentRestored(String attachmentName, Path expectedPath, long restoredSize) {
+        return updateHelper
+                .updateWithRetry(Attachment.class, attachmentName, latest -> {
+                    var latestPath = contentStore.resolveBlocking(latest);
+                    if (!latestPath.equals(expectedPath)) {
+                        return Mono.error(new CompressionException(
+                                CompressionErrorCodes.ATTACHMENT_CHANGED,
+                                CompressionException.ErrorScope.ATTACHMENT,
+                                "恢复期间附件路径已发生变化"));
+                    }
+                    if (latest.getSpec() == null) {
+                        latest.setSpec(new Attachment.AttachmentSpec());
+                    }
+                    latest.getSpec().setSize(restoredSize);
+                    AttachmentMetadata.clear(latest);
+                    return Mono.just(latest);
+                })
+                .switchIfEmpty(Mono.error(new CompressionException(
+                        CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
+                        CompressionException.ErrorScope.ATTACHMENT,
+                        "原附件已不存在")));
+    }
+
+    private Mono<Long> readFileSize(Path path) {
+        return Mono.fromCallable(() -> {
+                    try {
+                        return Files.size(path);
+                    } catch (IOException error) {
+                        throw new CompressionException(
+                                CompressionErrorCodes.FILE_IO,
+                                CompressionException.ErrorScope.ATTACHMENT,
+                                "无法读取原图备份文件",
+                                error);
+                    }
+                })
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    public record EmptyTrashSummary(long deletedCount, long freedBytes) {}
+
+    public record TrashActionSummary(
+            int total, int succeeded, int skipped, int notFound, int failed, long bytes, String lastError) {
+
+        static TrashActionSummary fromOutcomes(List<ItemOutcome> outcomes) {
+            int succeeded = 0;
+            int skipped = 0;
+            int notFound = 0;
+            int failed = 0;
+            long bytes = 0;
+            String lastError = null;
+            for (var outcome : outcomes) {
+                switch (outcome.status()) {
+                    case SUCCEEDED -> {
+                        succeeded++;
+                        bytes += outcome.bytes();
+                    }
+                    case SKIPPED -> skipped++;
+                    case NOT_FOUND -> notFound++;
+                    case FAILED -> {
+                        failed++;
+                        if (StringUtils.hasText(outcome.errorMessage())) {
+                            lastError = outcome.errorMessage();
+                        }
+                    }
+                }
+            }
+            return new TrashActionSummary(outcomes.size(), succeeded, skipped, notFound, failed, bytes, lastError);
+        }
+    }
+
+    private record ItemOutcome(Status status, long bytes, String errorMessage) {
+        static ItemOutcome succeeded(long bytes) {
+            return new ItemOutcome(Status.SUCCEEDED, bytes, null);
+        }
+
+        static ItemOutcome skipped() {
+            return new ItemOutcome(Status.SKIPPED, 0, null);
+        }
+
+        static ItemOutcome notFound() {
+            return new ItemOutcome(Status.NOT_FOUND, 0, null);
+        }
+
+        static ItemOutcome failed(String errorMessage) {
+            return new ItemOutcome(Status.FAILED, 0, errorMessage);
+        }
+
+        enum Status {
+            SUCCEEDED,
+            SKIPPED,
+            NOT_FOUND,
+            FAILED
+        }
+    }
+}

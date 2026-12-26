@@ -26,4 +26,8 @@ public record CompressionRecordView(
         @Nullable Instant queuedAt,
         @Nullable Instant startedAt,
         @Nullable Instant finishedAt,
-        @Nullable Long durationMs) {}
+        @Nullable Long durationMs,
+        boolean backupAvailable,
+        @Nullable Long backupSize,
+        @Nullable Instant backupCreatedAt,
+        @Nullable Instant restoredAt) {}

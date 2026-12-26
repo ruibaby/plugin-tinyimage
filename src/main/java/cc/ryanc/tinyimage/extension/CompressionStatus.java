@@ -5,5 +5,6 @@ public enum CompressionStatus {
     RUNNING,
     COMPRESSED,
     SKIPPED,
-    FAILED
+    FAILED,
+    RESTORED
 }

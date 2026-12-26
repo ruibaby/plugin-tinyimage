@@ -61,7 +61,6 @@ class TinyImageStatsServiceTest {
                 Set.of("image/png", "image/jpeg", "image/webp"), 500L * 1024 * 1024, true, true, true, true);
         when(provider.id()).thenReturn("tinypng");
         when(provider.displayName()).thenReturn("TinyPNG");
-        when(provider.settingGroup()).thenReturn("tinypng");
         when(provider.capabilities()).thenReturn(capabilities);
         when(provider.supportedMediaTypes()).thenReturn(capabilities.supportedMediaTypes());
         when(provider.monthlyQuotaLimit()).thenReturn(Mono.just(500));
@@ -76,20 +75,19 @@ class TinyImageStatsServiceTest {
         var now = Instant.now();
         // Record "a" is newer with usageCount=3 (simulating a switched API key); should win over older record "b"
         // (usageCount=80)
+        var recA = record("a", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 3, month, now);
+        recA.getSpec().setBackupFileName("a.orig");
+        recA.getSpec().setBackupSize(1000L);
+        var recB = record(
+                "b", "image/jpeg", CompressionStatus.COMPRESSED, 2000L, 1200L, 800L, 80, month, now.minusSeconds(10));
+        recB.getSpec().setBackupFileName("b.orig");
+        recB.getSpec().setBackupSize(2000L);
         var records = List.of(
-                record("a", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 3, month, now),
-                record(
-                        "b",
-                        "image/jpeg",
-                        CompressionStatus.COMPRESSED,
-                        2000L,
-                        1200L,
-                        800L,
-                        80,
-                        month,
-                        now.minusSeconds(10)),
+                recA,
+                recB,
                 record("c", "image/png", CompressionStatus.SKIPPED, 100L, 100L, 0L, null, null, now.minusSeconds(20)),
                 record("d", "image/png", CompressionStatus.FAILED, null, null, null, null, null, now.minusSeconds(30)),
+                record("g", "image/png", CompressionStatus.RESTORED, 500L, null, 0L, null, null, now.minusSeconds(40)),
                 record("e", "image/webp", CompressionStatus.RUNNING, null, null, null, null, null, null),
                 record("f", "image/webp", CompressionStatus.QUEUED, null, null, null, null, null, null));
         when(recordStore.listAll()).thenReturn(Flux.fromIterable(records));
@@ -99,16 +97,19 @@ class TinyImageStatsServiceTest {
         assertThat(stats).isNotNull();
         assertThat(stats.providerId()).isEqualTo("tinypng");
         assertThat(stats.providerName()).isEqualTo("TinyPNG");
-        assertThat(stats.settingGroup()).isEqualTo("tinypng");
         assertThat(stats.configured()).isTrue();
+        assertThat(stats.backupOriginal()).isTrue();
         assertThat(stats.supportedMediaTypes()).containsExactly("image/jpeg", "image/png", "image/webp");
-        assertThat(stats.totalOperations()).isEqualTo(6);
+        assertThat(stats.totalOperations()).isEqualTo(7);
         assertThat(stats.compressedCount()).isEqualTo(2);
         assertThat(stats.skippedCount()).isEqualTo(1);
         assertThat(stats.failedCount()).isEqualTo(1);
+        assertThat(stats.restoredCount()).isEqualTo(1);
         assertThat(stats.processingCount()).isEqualTo(2);
         assertThat(stats.queuedCount()).isEqualTo(1);
         assertThat(stats.runningCount()).isEqualTo(1);
+        assertThat(stats.backupCount()).isEqualTo(2);
+        assertThat(stats.backupTotalBytes()).isEqualTo(3000);
         assertThat(stats.eligibleLibraryCount()).isEqualTo(10);
         assertThat(stats.unprocessedLibraryCount()).isEqualTo(4);
         assertThat(stats.savedBytes()).isEqualTo(1400);
@@ -139,6 +140,18 @@ class TinyImageStatsServiceTest {
         assertThat(page.getTotal()).isEqualTo(1);
         assertThat(page.getItems()).hasSize(1);
         assertThat(page.getItems().get(0).status()).isEqualTo("failed");
+
+        var backupRec =
+                record("b", "image/png", CompressionStatus.COMPRESSED, 1000L, 400L, 600L, 1, null, Instant.now());
+        backupRec.getSpec().setBackupFileName("b.orig");
+        backupRec.getSpec().setBackupSize(1000L);
+        when(recordStore.listBackupPage("b", 1, 20))
+                .thenReturn(Mono.just(new ListResult<>(1, 20, 1, List.of(backupRec))));
+        var trash = service.listTrash("b", 1, 20).block();
+        assertThat(trash).isNotNull();
+        assertThat(trash.getTotal()).isEqualTo(1);
+        assertThat(trash.getItems().get(0).backupAvailable()).isTrue();
+        assertThat(trash.getItems().get(0).backupSize()).isEqualTo(1000L);
     }
 
     @Test
