@@ -18,7 +18,7 @@ spec:
   repo: https://github.com/ruibaby/plugin-tinyimage
   issues: https://github.com/ruibaby/plugin-tinyimage/issues
   displayName: "TinyImage"
-  description: "为附件库提供可扩展的图片压缩、上传后自动压缩、原图回收站恢复与压缩统计"
+  description: "基于 TinyPNG 为本地附件库提供图片自动压缩、批量优化与原图回收站恢复能力"
   license:
     - name: "GPL-3.0"
       url: "https://github.com/ruibaby/plugin-tinyimage/blob/main/LICENSE"
