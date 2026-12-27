@@ -587,7 +587,7 @@ const handleEmptyTrash = () => {
 <template>
   <VPageShell>
     <template #header>
-      <VPageHeader title="图片压缩">
+      <VPageHeader title="TinyImage 图片压缩">
         <template #icon>
           <RiImageEditLine />
         </template>

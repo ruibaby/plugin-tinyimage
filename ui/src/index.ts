@@ -23,12 +23,12 @@ export default definePlugin({
         name: 'TinyImageOverview',
         component: () => import('./views/TinyImageOverview.vue'),
         meta: {
-          title: '图片压缩',
+          title: 'TinyImage 图片压缩',
           description: '为附件库提供可扩展的图片压缩、上传后自动压缩、原图回收站恢复与压缩统计',
           searchable: true,
           permissions: ['*'],
           menu: {
-            name: '图片压缩',
+            name: 'TinyImage 图片压缩',
             icon: markRaw(RiImageEditLine),
             priority: 0,
           },

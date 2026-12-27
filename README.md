@@ -1,4 +1,4 @@
-# TinyImage
+# TinyImage 图片压缩
 
 为 Halo 本地附件库提供基于 [TinyPNG](https://tinypng.com/) 的图片自动压缩、批量优化与原图回收站恢复能力。
 
