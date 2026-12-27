@@ -98,7 +98,10 @@ describe('tinyimage utils', () => {
 
   it('formats sizes, percentages, and enqueue feedback accurately', () => {
     expect(formatBytes(0)).toBe('0 B')
-    expect(formatBytes(1536)).toBe('1.5 KB')
+    expect(formatBytes(null)).toBe('0 B')
+    expect(formatBytes(-10)).toBe('0 B')
+    expect(formatBytes(1536)).toBe('1.54 kB')
+    expect(formatBytes(1_500_000)).toBe('1.5 MB')
     expect(formatPercent(61.44)).toBe('61.4%')
     expect(
       enqueueFeedback({

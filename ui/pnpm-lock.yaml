@@ -200,6 +200,9 @@ importers:
       axios:
         specifier: ^1.19.0
         version: 1.23.0(debug@4.4.3)
+      pretty-bytes:
+        specifier: ^6.1.1
+        version: 6.1.1
       vue:
         specifier: ^3.5.40
         version: 3.5.48(typescript@6.0.3)
@@ -1955,6 +1958,10 @@ packages:
     resolution: {integrity: sha512-OpN0zzVdiaiAhxpuuj5efpIS4sY9j7bY6uR5mnj5yPzGkdkjNKSJeUThPb60Jw29QuAZgA4o+/iB49kFiaBX6g==}
     engines: {node: '>=14'}
     hasBin: true
+
+  pretty-bytes@6.1.1:
+    resolution: {integrity: sha512-mQUvGU6aUFQ+rNvTIAcZuWGRT9a6f6Yrg9bHs4ImKF+HZCEK+plBvnAZYSIQztknZF2qnzNtr6F8s0+IuptdlQ==}
+    engines: {node: ^14.13.1 || >=16.0.0}
 
   prosemirror-changeset@2.5.0:
     resolution: {integrity: sha512-CdYVroZq6MKkq7levKkGFIfOkU8ZnpOXyX1oUjkTJhbmWM11ikkhFqdKlwZ1rJa8e3FSTHrP9wFUGLTeCdjMew==}
@@ -4045,6 +4052,8 @@ snapshots:
   prelude-ls@1.2.1: {}
 
   prettier@3.9.6: {}
+
+  pretty-bytes@6.1.1: {}
 
   prosemirror-changeset@2.5.0:
     dependencies:

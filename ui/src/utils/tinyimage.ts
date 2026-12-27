@@ -1,6 +1,7 @@
 import type { Attachment } from '@halo-dev/api-client'
 import type { QueryClient } from '@tanstack/vue-query'
 import axios from 'axios'
+import prettyBytes from 'pretty-bytes'
 import { tinyImageConsoleApi, type CompressAttachmentsResponse } from '@/api/tinyimage'
 
 export const TINYIMAGE_STATUS_LABEL = 'tinyimage.halo.run/status'
@@ -126,17 +127,9 @@ export function configurationMessage(code: string, fallbackMessage?: string | nu
 
 export function formatBytes(bytes?: number | null): string {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) {
-    return '0 B'
+    return prettyBytes(0)
   }
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let value = bytes
-  let unitIndex = 0
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024
-    unitIndex++
-  }
-  const digits = unitIndex === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2
-  return `${value.toFixed(digits).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')} ${units[unitIndex]}`
+  return prettyBytes(bytes)
 }
 
 export function formatPercent(value?: number | null): string {
