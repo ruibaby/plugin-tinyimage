@@ -11,7 +11,7 @@ spec:
   author:
     name: ryanwang
     website: https://github.com/ruibaby
-  logo: logo.png
+  logo: logo.svg
   settingName: tinyimage-settings
   configMapName: tinyimage-configmap
   homepage: https://github.com/ruibaby/plugin-tinyimage#readme
