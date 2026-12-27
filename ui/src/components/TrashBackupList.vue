@@ -17,6 +17,7 @@ import {
   IconHistoryLine,
   IconRefreshLine,
   IconSearch,
+  VActionBar,
   VButton,
   VCard,
   VEmpty,
@@ -99,6 +100,10 @@ watch(selectableNames, (validNames) => {
 const toggleSelectAll = (event: Event) => {
   const checked = (event.target as HTMLInputElement).checked
   selectedNames.value = checked ? [...selectableNames.value] : []
+}
+
+const handleToggleSelectAll = () => {
+  selectedNames.value = isAllSelected.value ? [] : [...selectableNames.value]
 }
 
 const toggleSelectOne = (recordName: string, event: Event) => {
@@ -199,10 +204,7 @@ const attachmentRoute = (record: CompressionRecordView) => ({
               @change="toggleSelectAll"
             />
           </label>
-          <template v-if="selectedNames.length > 0">
-            <span>已选 <strong>{{ selectedNames.length }}</strong> 项</span>
-          </template>
-          <template v-else-if="stats.backupCount > 0">
+          <template v-if="stats.backupCount > 0">
             <span>
               当前保留 <strong>{{ stats.backupCount }}</strong> 张原图备份，共占用
               <strong>{{ formatBytes(stats.backupTotalBytes) }}</strong>
@@ -218,30 +220,6 @@ const attachmentRoute = (record: CompressionRecordView) => ({
         </div>
 
         <div class="ti-toolbar__right">
-          <template v-if="canManage && selectedNames.length > 0">
-            <VButton
-              size="sm"
-              :loading="batchRestoring"
-              :disabled="batchDeleting || emptyingTrash"
-              @click="emit('restoreBatch', [...selectedNames])"
-            >
-              <template #icon>
-                <IconHistoryLine />
-              </template>
-              批量恢复 ({{ selectedNames.length }})
-            </VButton>
-            <VButton
-              size="sm"
-              color="danger"
-              variant="soft"
-              :loading="batchDeleting"
-              :disabled="batchRestoring || emptyingTrash"
-              @click="emit('deleteBatch', [...selectedNames])"
-            >
-              批量删除 ({{ selectedNames.length }})
-            </VButton>
-          </template>
-
           <div class="ti-search">
             <IconSearch class="ti-search__icon" aria-hidden="true" />
             <input
@@ -426,4 +404,38 @@ const attachmentRoute = (record: CompressionRecordView) => ({
       </div>
     </template>
   </VCard>
+
+  <VActionBar
+    :open="canManage && selectedNames.length > 0"
+    :count="selectedNames.length"
+    :all-selected="isAllSelected"
+    aria-label="回收站批量操作"
+    @toggle-select-all="handleToggleSelectAll"
+    @close="selectedNames = []"
+  >
+    <VButton
+      size="sm"
+      :loading="batchRestoring"
+      :disabled="batchDeleting || emptyingTrash"
+      @click="emit('restoreBatch', [...selectedNames])"
+    >
+      <template #icon>
+        <IconHistoryLine />
+      </template>
+      恢复原图
+    </VButton>
+    <VButton
+      size="sm"
+      color="danger"
+      variant="soft"
+      :loading="batchDeleting"
+      :disabled="batchRestoring || emptyingTrash"
+      @click="emit('deleteBatch', [...selectedNames])"
+    >
+      <template #icon>
+        <IconDeleteBin />
+      </template>
+      删除备份
+    </VButton>
+  </VActionBar>
 </template>

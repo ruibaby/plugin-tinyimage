@@ -112,6 +112,47 @@ vi.mock('@halo-dev/components', async () => {
     },
   })
 
+  const VActionBar = defineComponent({
+    name: 'VActionBar',
+    props: ['open', 'count', 'allSelected', 'ariaLabel'],
+    emits: ['close', 'toggle-select-all'],
+    setup(props, { slots, emit }) {
+      return () =>
+        props.open
+          ? h(
+              'div',
+              {
+                'data-testid': 'action-bar',
+                'aria-label': props.ariaLabel,
+                'data-count': props.count,
+                'data-all-selected': String(Boolean(props.allSelected)),
+              },
+              [
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-testid': 'action-bar-toggle-all',
+                    onClick: () => emit('toggle-select-all'),
+                  },
+                  props.allSelected ? '取消全选' : '全选',
+                ),
+                slots.default?.(),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-testid': 'action-bar-close',
+                    onClick: () => emit('close'),
+                  },
+                  '关闭',
+                ),
+              ],
+            )
+          : null
+    },
+  })
+
   return {
     Dialog: { warning: vi.fn<(opts?: unknown) => void>() },
     Toast: {
@@ -127,6 +168,7 @@ vi.mock('@halo-dev/components', async () => {
     IconRefreshLine: passThrough('IconRefreshLine'),
     IconSearch: passThrough('IconSearch'),
     IconSettings: passThrough('IconSettings'),
+    VActionBar,
     VAlert: passThrough('VAlert'),
     VButton: passThrough('VButton'),
     VCard: passThrough('VCard'),
@@ -535,15 +577,21 @@ describe('TinyImageOverview', () => {
     await flushPromises()
     expect(emptySpy).toHaveBeenCalled()
 
-    // Batch select & restore / delete
+    // Batch select opens VActionBar & confirms restore / delete
+    expect(wrapper.find('[data-testid="action-bar"]').exists()).toBe(false)
     const selectAllCheckbox = wrapper.find('input[aria-label="全选当前页备份"]')
     expect(selectAllCheckbox.exists()).toBe(true)
     await selectAllCheckbox.setValue(true)
     await flushPromises()
 
-    const batchRestoreBtn = wrapper
+    const actionBar = wrapper.find('[data-testid="action-bar"]')
+    expect(actionBar.exists()).toBe(true)
+    expect(actionBar.attributes('data-count')).toBe('1')
+    expect(actionBar.attributes('data-all-selected')).toBe('true')
+
+    const batchRestoreBtn = actionBar
       .findAll('button')
-      .find((btn) => btn.text().includes('批量恢复 (1)'))
+      .find((btn) => btn.text().includes('恢复原图'))
     expect(batchRestoreBtn).toBeDefined()
     await batchRestoreBtn!.trigger('click')
     const batchRestoreCalls = vi.mocked(Dialog.warning).mock.calls
@@ -556,9 +604,9 @@ describe('TinyImageOverview', () => {
     await flushPromises()
     expect(restoreSpy).toHaveBeenLastCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
 
-    const batchDeleteBtn = wrapper
+    const batchDeleteBtn = actionBar
       .findAll('button')
-      .find((btn) => btn.text().includes('批量删除 (1)'))
+      .find((btn) => btn.text().includes('删除备份'))
     expect(batchDeleteBtn).toBeDefined()
     await batchDeleteBtn!.trigger('click')
     const batchDeleteCalls = vi.mocked(Dialog.warning).mock.calls
@@ -570,5 +618,10 @@ describe('TinyImageOverview', () => {
     await batchDeleteArgs.onConfirm()
     await flushPromises()
     expect(deleteSpy).toHaveBeenLastCalledWith({ trashRecordsRequest: { recordNames: ['r1'] } })
+
+    // Closing VActionBar clears selection
+    await wrapper.find('[data-testid="action-bar-close"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="action-bar"]').exists()).toBe(false)
   })
 })
