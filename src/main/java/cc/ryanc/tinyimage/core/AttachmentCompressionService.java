@@ -17,7 +17,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
-import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -190,7 +189,9 @@ public class AttachmentCompressionService {
             boolean backupOriginal,
             Instant startedAt) {
         var compressedFile = result.compressedFile();
-        return Mono.defer(() -> {
+        return Mono.using(
+                () -> java.util.Optional.ofNullable(compressedFile),
+                ignored -> {
                     if (!result.improved()) {
                         return handleSkipped(recordName, attachmentName, providerId, originalSize, result, startedAt);
                     }
@@ -203,8 +204,9 @@ public class AttachmentCompressionService {
                             result,
                             backupOriginal,
                             startedAt);
-                })
-                .doFinally(signal -> contentStore.deleteQuietly(compressedFile));
+                },
+                fileOpt -> fileOpt.ifPresent(contentStore::deleteQuietly),
+                true);
     }
 
     private Mono<Void> handleSkipped(
@@ -302,9 +304,13 @@ public class AttachmentCompressionService {
                                                 .invalidateDerivedAssets(sourceFile)
                                                 .onErrorResume(ignored -> Mono.empty())))
                                         .thenReturn(storedBackupOpt)
-                                        .doFinally(signal -> {
-                                            if (signal == SignalType.CANCEL
-                                                    && replaced.get()
+                                        .doOnTerminate(() -> {
+                                            if (!preserveTempBackup.get()) {
+                                                contentStore.deleteQuietly(backup);
+                                            }
+                                        })
+                                        .doOnCancel(() -> {
+                                            if (replaced.get()
                                                     && !committed.get()
                                                     && rolledBack.compareAndSet(false, true)) {
                                                 log.warn(

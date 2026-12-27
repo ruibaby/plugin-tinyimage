@@ -17,7 +17,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
-import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -303,9 +302,13 @@ public class AttachmentRestoreService {
                                                                 .then(Mono.defer(() -> contentStore
                                                                         .invalidateDerivedAssets(target)
                                                                         .onErrorResume(ignored -> Mono.empty())))
-                                                                .doFinally(signal -> {
-                                                                    if (signal == SignalType.CANCEL
-                                                                            && replaced.get()
+                                                                .doOnTerminate(() -> {
+                                                                    if (!preserveRollbackCopy.get()) {
+                                                                        contentStore.deleteQuietly(rollbackCopy);
+                                                                    }
+                                                                })
+                                                                .doOnCancel(() -> {
+                                                                    if (replaced.get()
                                                                             && !committed.get()
                                                                             && rolledBack.compareAndSet(false, true)) {
                                                                         log.warn(
