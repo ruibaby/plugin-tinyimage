@@ -46,7 +46,17 @@ vi.mock('@halo-dev/components', async () => {
   const passThrough = (name: string) =>
     defineComponent({
       name,
-      props: ['title', 'description', 'message', 'text', 'disabled', 'loading', 'color', 'variant'],
+      props: [
+        'title',
+        'description',
+        'message',
+        'text',
+        'label',
+        'disabled',
+        'loading',
+        'color',
+        'variant',
+      ],
       emits: ['click', 'update:page', 'update:size'],
       setup(props, { slots, attrs, emit }) {
         return () =>
@@ -54,6 +64,7 @@ vi.mock('@halo-dev/components', async () => {
             name === 'VButton' ? 'button' : 'div',
             {
               ...attrs,
+              'aria-label': name === 'VButton' && props.label ? props.label : attrs['aria-label'],
               disabled: name === 'VButton' ? Boolean(props.disabled) : undefined,
               onClick: name === 'VButton' ? () => emit('click') : undefined,
             },
@@ -335,10 +346,15 @@ describe('TinyImageOverview', () => {
     const attachmentLink = wrapper.find('a.ti-record__name')
     expect(attachmentLink.attributes('href')).toBe('/attachments?name=att-1')
 
+    // Refresh button sits inside list toolbar rather than page header
+    const toolbarRefreshBtn = wrapper.find('.ti-toolbar__right button[aria-label="刷新"]')
+    expect(toolbarRefreshBtn.exists()).toBe(true)
+    expect(wrapper.find('.ti-segmented-scroll [role="tablist"]').exists()).toBe(true)
+
     // Clicking settings opens PluginDetailModal in-place instead of navigating
-    const settingsBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '设置')
-    expect(settingsBtn).toBeDefined()
-    await settingsBtn!.trigger('click')
+    const settingsBtn = wrapper.find('button[aria-label="设置"]')
+    expect(settingsBtn.exists()).toBe(true)
+    await settingsBtn.trigger('click')
     await flushPromises()
     const modal = wrapper.find('[data-testid="plugin-detail-modal"]')
     expect(modal.exists()).toBe(true)
@@ -390,7 +406,9 @@ describe('TinyImageOverview', () => {
     )
     const { wrapper } = await mountOverview()
 
-    const testBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '测试连接')
+    const testBtn = wrapper
+      .findAll('.ti-hero-card--provider button')
+      .find((btn) => btn.text().trim() === '测试连接')
     expect(testBtn).toBeDefined()
     await testBtn!.trigger('click')
     await flushPromises()
@@ -399,7 +417,7 @@ describe('TinyImageOverview', () => {
     expect(wrapper.text()).toContain('已验证')
   })
 
-  it('shows halt alert and cancel queue action when processing', async () => {
+  it('shows halt alert and inline progress status with cancel queue action when processing', async () => {
     const cancelSpy = vi
       .spyOn(tinyImageConsoleApi, 'cancelTinyImageJobs')
       .mockResolvedValue(
@@ -420,8 +438,14 @@ describe('TinyImageOverview', () => {
 
     expect(wrapper.text()).toContain('压缩队列已自动熔断')
     expect(wrapper.text()).toContain('TinyPNG 本月压缩额度已用完')
+    // Processing state is rendered inline inside OverviewHero instead of a top VAlert
+    expect(wrapper.text()).not.toContain('后台压缩进行中')
+    expect(wrapper.find('.ti-hero-live').text()).toContain('处理 1 · 排队 5')
+    expect(wrapper.find('.ti-progress__fill--running').exists()).toBe(true)
 
-    const cancelBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '取消排队')
+    const cancelBtn = wrapper
+      .findAll('.ti-hero-live button')
+      .find((btn) => btn.text().trim() === '取消排队')
     expect(cancelBtn).toBeDefined()
     await cancelBtn!.trigger('click')
     await flushPromises()
@@ -469,6 +493,7 @@ describe('TinyImageOverview', () => {
 
     expect(wrapper.text()).toContain('当前保留 2 张原图备份')
     expect(wrapper.text()).toContain('hero.png')
+    expect(wrapper.find('.ti-toolbar__right button[aria-label="刷新"]').exists()).toBe(true)
 
     const restoreBtn = wrapper.findAll('button').find((btn) => btn.text().includes('恢复原图'))
     expect(restoreBtn).toBeDefined()

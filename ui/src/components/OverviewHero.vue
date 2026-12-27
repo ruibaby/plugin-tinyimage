@@ -1,18 +1,32 @@
 <script setup lang="ts">
 import type { TinyImageStats } from '@/api/tinyimage'
 import { formatBytes, formatMonthLabel, formatPercent, preserveFieldLabel } from '@/utils/tinyimage'
-import { VCard, VStatusDot } from '@halo-dev/components'
+import { VButton, VCard, VStatusDot } from '@halo-dev/components'
 import { computed } from 'vue'
 
 const props = defineProps<{
   stats: TinyImageStats
   connectionVerified: boolean | null
+  canManage: boolean
+  testingConnection: boolean
+  cancellingQueue: boolean
 }>()
 
 const emit = defineEmits<{
   filterFailed: []
   openTrash: []
+  testConnection: []
+  cancelQueue: []
 }>()
+
+const isProcessing = computed(() => props.stats.processingCount > 0)
+
+const processingSummaryText = computed(() => {
+  if (props.stats.queuedCount > 0) {
+    return `处理 ${props.stats.runningCount} · 排队 ${props.stats.queuedCount}`
+  }
+  return `处理中 ${props.stats.runningCount} 张`
+})
 
 const optimizedCount = computed(() => Math.max(0, props.stats.optimizedLibraryCount ?? 0))
 
@@ -21,6 +35,13 @@ const coveragePercent = computed(() => {
     return 0
   }
   return Math.min(100, (optimizedCount.value / props.stats.eligibleLibraryCount) * 100)
+})
+
+const progressBarWidth = computed(() => {
+  if (isProcessing.value) {
+    return `${Math.max(coveragePercent.value, 14)}%`
+  }
+  return `${coveragePercent.value}%`
 })
 
 const quotaPercent = computed(() => {
@@ -91,7 +112,20 @@ const policyChips = computed(() => {
     <VCard class="ti-hero-card">
       <div class="ti-hero-card__head">
         <span class="ti-hero-card__title">附件库优化进度</span>
-        <span class="ti-hero-card__summary">
+        <div v-if="isProcessing" class="ti-hero-live">
+          <VStatusDot color="info" animate size="sm" :text="processingSummaryText" />
+          <VButton
+            v-if="canManage && stats.queuedCount > 0"
+            size="xs"
+            color="danger"
+            variant="soft"
+            :loading="cancellingQueue"
+            @click="emit('cancelQueue')"
+          >
+            取消排队
+          </VButton>
+        </div>
+        <span v-else class="ti-hero-card__summary">
           <template v-if="stats.eligibleLibraryCount > 0">
             <strong>{{ optimizedCount }}</strong>
             <span>
@@ -111,8 +145,9 @@ const policyChips = computed(() => {
         aria-label="附件库优化进度"
       >
         <div
-          class="ti-progress__fill ti-progress__fill--success"
-          :style="{ width: `${coveragePercent}%` }"
+          class="ti-progress__fill"
+          :class="isProcessing ? 'ti-progress__fill--running' : 'ti-progress__fill--success'"
+          :style="{ width: progressBarWidth }"
         />
       </div>
 
@@ -159,7 +194,18 @@ const policyChips = computed(() => {
             {{ stats.providerName }}
             {{ stats.capabilities?.tracksMonthlyQuota ? '月度额度' : '平台状态' }}
           </span>
-          <VStatusDot :color="providerStatus.color" size="sm" :text="providerStatus.text" />
+          <div class="ti-hero-card__head-actions">
+            <VStatusDot :color="providerStatus.color" size="sm" :text="providerStatus.text" />
+            <VButton
+              v-if="canManage && stats.capabilities?.supportsConnectionTest"
+              size="xs"
+              :disabled="!stats.configured"
+              :loading="testingConnection"
+              @click="emit('testConnection')"
+            >
+              测试连接
+            </VButton>
+          </div>
         </div>
 
         <template v-if="stats.capabilities?.tracksMonthlyQuota">

@@ -15,6 +15,7 @@ import {
   IconClose,
   IconDeleteBin,
   IconHistoryLine,
+  IconRefreshLine,
   IconSearch,
   VButton,
   VCard,
@@ -29,6 +30,7 @@ const props = defineProps<{
   stats: TinyImageStats
   trashPage?: CompressionRecordViewList
   isLoading: boolean
+  isRefreshing: boolean
   isError: boolean
   keyword: string
   page: number
@@ -260,6 +262,18 @@ const attachmentRoute = (record: CompressionRecordView) => ({
               <IconClose />
             </button>
           </div>
+
+          <VButton
+            size="sm"
+            variant="ghost"
+            label="刷新"
+            :loading="isRefreshing"
+            @click="emit('refresh')"
+          >
+            <template #icon>
+              <IconRefreshLine />
+            </template>
+          </VButton>
 
           <VButton
             v-if="canManage && stats.backupCount > 0"

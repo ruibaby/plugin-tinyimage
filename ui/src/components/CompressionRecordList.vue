@@ -44,6 +44,7 @@ const props = defineProps<{
   stats: TinyImageStats
   recordsPage?: CompressionRecordViewList
   isLoading: boolean
+  isRefreshing: boolean
   isError: boolean
   statusFilter: RecordStatusFilter
   keyword: string
@@ -171,13 +172,17 @@ const attachmentRoute = (record: CompressionRecordView) => ({
   <VCard :flush="true" class="ti-records-card">
     <template #toolbar>
       <div class="ti-toolbar">
-        <VSegmentedControl
-          :model-value="statusFilter"
-          :options="statusOptions"
-          size="sm"
-          aria-label="记录状态筛选"
-          @update:model-value="(value) => emit('update:statusFilter', value)"
-        />
+        <div class="ti-segmented-scroll-wrap">
+          <div class="ti-segmented-scroll">
+            <VSegmentedControl
+              :model-value="statusFilter"
+              :options="statusOptions"
+              size="sm"
+              aria-label="记录状态筛选"
+              @update:model-value="(value) => emit('update:statusFilter', value)"
+            />
+          </div>
+        </div>
 
         <div class="ti-toolbar__right">
           <div class="ti-search">
@@ -200,6 +205,18 @@ const attachmentRoute = (record: CompressionRecordView) => ({
               <IconClose />
             </button>
           </div>
+
+          <VButton
+            size="sm"
+            variant="ghost"
+            label="刷新"
+            :loading="isRefreshing"
+            @click="emit('refresh')"
+          >
+            <template #icon>
+              <IconRefreshLine />
+            </template>
+          </VButton>
 
           <VButton
             v-if="canManage && stats.failedCount > 0"

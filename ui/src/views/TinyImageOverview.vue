@@ -14,7 +14,6 @@ import {
 import {
   Dialog,
   IconDeleteBin,
-  IconRefreshLine,
   IconSettings,
   Toast,
   VAlert,
@@ -130,6 +129,11 @@ const isRefreshing = computed(
 const unprocessedLabel = computed(() => {
   const count = stats.value?.unprocessedLibraryCount ?? 0
   return count > 0 ? `压缩未处理 (${count})` : '压缩未处理'
+})
+
+const unprocessedShortLabel = computed(() => {
+  const count = stats.value?.unprocessedLibraryCount ?? 0
+  return count > 0 ? `压缩 (${count})` : '压缩'
 })
 
 const viewOptions = computed<SegmentedControlOption<ActiveView>[]>(() => {
@@ -588,32 +592,21 @@ const handleEmptyTrash = () => {
           <RiImageEditLine />
         </template>
         <template #actions>
-          <VButton
-            size="sm"
-            variant="ghost"
-            label="刷新"
-            :loading="isRefreshing"
-            @click="handleRefresh"
-          >
-            <template #icon>
-              <IconRefreshLine />
-            </template>
-          </VButton>
-          <VButton
-            v-if="canManage && stats?.capabilities?.supportsConnectionTest"
-            size="sm"
-            :disabled="!stats?.configured"
-            :loading="testingConnection"
-            @click="handleTestConnection"
-          >
-            测试连接
-          </VButton>
-          <VButton v-if="canViewPluginSettings" size="sm" @click="openSettings">
-            <template #icon>
-              <IconSettings />
-            </template>
-            设置
-          </VButton>
+          <span v-if="canViewPluginSettings" class="ti-desktop-only">
+            <VButton size="sm" @click="openSettings">
+              <template #icon>
+                <IconSettings />
+              </template>
+              设置
+            </VButton>
+          </span>
+          <span v-if="canViewPluginSettings" class="ti-mobile-only">
+            <VButton size="sm" label="设置" @click="openSettings">
+              <template #icon>
+                <IconSettings />
+              </template>
+            </VButton>
+          </span>
           <VButton
             v-if="canManage"
             size="sm"
@@ -625,7 +618,8 @@ const handleEmptyTrash = () => {
             <template #icon>
               <RiImageEditLine />
             </template>
-            {{ unprocessedLabel }}
+            <span class="ti-header-cta-full">{{ unprocessedLabel }}</span>
+            <span class="ti-header-cta-short">{{ unprocessedShortLabel }}</span>
           </VButton>
         </template>
       </VPageHeader>
@@ -664,25 +658,6 @@ const handleEmptyTrash = () => {
         </template>
       </VAlert>
 
-      <VAlert
-        v-if="stats && stats.processingCount > 0"
-        color="info"
-        :title="`后台压缩进行中（正在处理 ${stats.runningCount} 张，排队 ${stats.queuedCount} 张）`"
-        :closable="false"
-      >
-        <template v-if="canManage && stats.queuedCount > 0" #actions>
-          <VButton
-            size="sm"
-            color="danger"
-            variant="soft"
-            :loading="cancellingQueue"
-            @click="handleCancelQueue"
-          >
-            取消排队
-          </VButton>
-        </template>
-      </VAlert>
-
       <VCard v-if="statsLoading && !stats" class="ti-state-card">
         <VLoading />
       </VCard>
@@ -699,17 +674,26 @@ const handleEmptyTrash = () => {
         <OverviewHero
           :stats="stats"
           :connection-verified="connectionVerified"
+          :can-manage="canManage"
+          :testing-connection="testingConnection"
+          :cancelling-queue="cancellingQueue"
           @filter-failed="handleStatusFilterChange('failed')"
           @open-trash="activeView = 'trash'"
+          @test-connection="handleTestConnection"
+          @cancel-queue="handleCancelQueue"
         />
 
         <div class="ti-view-switcher">
-          <VSegmentedControl
-            v-model="activeView"
-            :options="viewOptions"
-            size="sm"
-            aria-label="页面视图切换"
-          />
+          <div class="ti-segmented-scroll-wrap">
+            <div class="ti-segmented-scroll">
+              <VSegmentedControl
+                v-model="activeView"
+                :options="viewOptions"
+                size="sm"
+                aria-label="页面视图切换"
+              />
+            </div>
+          </div>
         </div>
 
         <CompressionRecordList
@@ -717,6 +701,7 @@ const handleEmptyTrash = () => {
           :stats="stats"
           :records-page="recordsPage"
           :is-loading="recordsLoading"
+          :is-refreshing="isRefreshing"
           :is-error="recordsError"
           :status-filter="statusFilter"
           :keyword="keyword"
@@ -742,6 +727,7 @@ const handleEmptyTrash = () => {
           :stats="stats"
           :trash-page="trashPageData"
           :is-loading="trashLoading"
+          :is-refreshing="isRefreshing"
           :is-error="trashError"
           :keyword="trashKeyword"
           :page="trashPage"

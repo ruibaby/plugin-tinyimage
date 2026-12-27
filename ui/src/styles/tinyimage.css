@@ -1,4 +1,28 @@
 @layer halo-plugins.tinyimage {
+  .ti-desktop-only {
+    display: inline-flex;
+  }
+
+  .ti-mobile-only,
+  .ti-header-cta-short {
+    display: none;
+  }
+
+  @media (max-width: 640px) {
+    .ti-desktop-only,
+    .ti-header-cta-full {
+      display: none;
+    }
+
+    .ti-mobile-only {
+      display: inline-flex;
+    }
+
+    .ti-header-cta-short {
+      display: inline;
+    }
+  }
+
   .ti-page {
     container: tinyimage-page / inline-size;
     display: flex;
@@ -32,13 +56,26 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
+    min-height: 1.5rem;
     margin-bottom: 0.5rem;
   }
 
   .ti-hero-card__title {
+    overflow: hidden;
     color: var(--ui-color-foreground);
     font-size: 0.875rem;
     font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ti-hero-card__head-actions,
+  .ti-hero-live {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    white-space: nowrap;
   }
 
   .ti-hero-card__summary {
@@ -68,6 +105,38 @@
 
   .ti-progress__fill--success {
     background: var(--ui-color-success);
+  }
+
+  .ti-progress__fill--running {
+    background-color: var(--ui-color-info);
+    background-image: linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.28) 25%,
+      transparent 25%,
+      transparent 50%,
+      rgba(255, 255, 255, 0.28) 50%,
+      rgba(255, 255, 255, 0.28) 75%,
+      transparent 75%,
+      transparent
+    );
+    background-size: 1.5rem 1.5rem;
+    animation: ti-progress-stripes 0.9s linear infinite;
+  }
+
+  @keyframes ti-progress-stripes {
+    from {
+      background-position: 0 0;
+    }
+
+    to {
+      background-position: 1.5rem 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ti-progress__fill--running {
+      animation: none;
+    }
   }
 
   .ti-progress__fill--primary {
@@ -214,6 +283,41 @@
   .ti-view-switcher {
     display: flex;
     align-items: center;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ti-segmented-scroll-wrap {
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ti-segmented-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--ui-color-foreground-muted) 35%, transparent)
+      transparent;
+  }
+
+  .ti-segmented-scroll::-webkit-scrollbar {
+    height: 4px;
+  }
+
+  .ti-segmented-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .ti-segmented-scroll::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--ui-color-foreground-muted) 35%, transparent);
+  }
+
+  .ti-segmented-scroll > * {
+    width: max-content;
   }
 
   .ti-trash-summary {
@@ -573,8 +677,17 @@
       justify-content: flex-start;
     }
 
+    .ti-toolbar__right {
+      width: 100%;
+    }
+
+    .ti-search {
+      flex: 1 1 8rem;
+      min-width: 0;
+    }
+
     .ti-search__input {
-      width: 7.5rem;
+      width: 100%;
     }
   }
 }
