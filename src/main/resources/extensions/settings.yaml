@@ -34,8 +34,21 @@ spec:
               descriptionPreset: TinyPNG API Key
               requiredKeys:
                 - key: apiKey
-                  help: TinyPNG API Key
+                  help: 从 TinyPNG 开发者后台（https://tinypng.com/developers）复制的 API Key
               help: 选择或创建包含 apiKey 字段的密钥
+            - $el: p
+              attrs:
+                style: "margin: 0; font-size: 0.75rem; line-height: 1.6; color: var(--ui-color-foreground-muted, #6b7280);"
+              children:
+                - "还没有 API Key？前往 "
+                - $el: a
+                  attrs:
+                    href: "https://tinypng.com/developers"
+                    target: "_blank"
+                    rel: "noopener noreferrer"
+                    style: "color: var(--ui-color-primary-strong, var(--ui-color-primary, #4f46e5)); text-decoration: underline;"
+                  children: "TinyPNG 开发者页面（tinypng.com/developers）"
+                - " 输入邮箱即可免费申请（每月 500 次额度，无需信用卡），复制后在上方创建或选择密钥并填入 apiKey 字段。"
             - $formkit: number
               key: tinypng-monthlyQuotaLimit
               name: monthlyQuotaLimit
