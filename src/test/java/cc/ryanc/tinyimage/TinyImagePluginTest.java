@@ -5,11 +5,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.core.AttachmentAutoCompressionTrigger;
 import cc.ryanc.tinyimage.core.CompressionJobService;
-import cc.ryanc.tinyimage.core.OriginalBackupStore;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -17,14 +15,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import reactor.core.publisher.Mono;
 import run.halo.app.extension.Scheme;
 import run.halo.app.extension.SchemeManager;
 import run.halo.app.extension.index.IndexSpecs;
 import run.halo.app.plugin.PluginContext;
 
 @ExtendWith(MockitoExtension.class)
-class TinyimagePluginTest {
+class TinyImagePluginTest {
 
     @Mock
     PluginContext context;
@@ -38,15 +35,10 @@ class TinyimagePluginTest {
     @Mock
     AttachmentAutoCompressionTrigger autoCompressionTrigger;
 
-    @Mock
-    OriginalBackupStore originalBackupStore;
-
     @Test
     @SuppressWarnings("unchecked")
-    void registersIndexesAndManagesLifecycle() {
-        when(originalBackupStore.deleteAll()).thenReturn(Mono.empty());
-        var plugin = new TinyimagePlugin(
-                context, schemeManager, compressionJobService, autoCompressionTrigger, originalBackupStore);
+    void registersIndexesAndManagesLifecyclePreservingHistoryOnDelete() {
+        var plugin = new TinyImagePlugin(context, schemeManager, compressionJobService, autoCompressionTrigger);
 
         plugin.start();
 
@@ -57,7 +49,7 @@ class TinyimagePluginTest {
 
         IndexSpecs<CompressionRecord> indexSpecs = mock(IndexSpecs.class);
         captor.getValue().accept(indexSpecs);
-        verify(indexSpecs, org.mockito.Mockito.times(7)).add(any(run.halo.app.extension.index.IndexSpecBuilder.class));
+        verify(indexSpecs, org.mockito.Mockito.times(6)).add(any(run.halo.app.extension.index.IndexSpecBuilder.class));
 
         plugin.stop();
         verify(autoCompressionTrigger).stop();
@@ -65,7 +57,6 @@ class TinyimagePluginTest {
         verify(schemeManager).unregister(Scheme.buildFromType(CompressionRecord.class));
 
         plugin.delete();
-        verify(originalBackupStore).deleteAll();
         assertThat(plugin).isNotNull();
     }
 }

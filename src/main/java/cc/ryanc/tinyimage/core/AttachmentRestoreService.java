@@ -395,21 +395,23 @@ public class AttachmentRestoreService {
 
     private Mono<Attachment> updateAttachmentRestored(String attachmentName, Path expectedPath, long restoredSize) {
         return updateHelper
-                .updateWithRetry(Attachment.class, attachmentName, latest -> {
-                    var latestPath = contentStore.resolveBlocking(latest);
-                    if (!latestPath.equals(expectedPath)) {
-                        return Mono.error(new CompressionException(
-                                CompressionErrorCodes.ATTACHMENT_CHANGED,
-                                CompressionException.ErrorScope.ATTACHMENT,
-                                "恢复期间附件路径已发生变化"));
-                    }
-                    if (latest.getSpec() == null) {
-                        latest.setSpec(new Attachment.AttachmentSpec());
-                    }
-                    latest.getSpec().setSize(restoredSize);
-                    AttachmentMetadata.markRestored(latest);
-                    return Mono.just(latest);
-                })
+                .updateWithRetry(
+                        Attachment.class,
+                        attachmentName,
+                        latest -> contentStore.resolveReadableFile(latest).flatMap(latestPath -> {
+                            if (!latestPath.equals(expectedPath)) {
+                                return Mono.error(new CompressionException(
+                                        CompressionErrorCodes.ATTACHMENT_CHANGED,
+                                        CompressionException.ErrorScope.ATTACHMENT,
+                                        "恢复期间附件路径已发生变化"));
+                            }
+                            if (latest.getSpec() == null) {
+                                latest.setSpec(new Attachment.AttachmentSpec());
+                            }
+                            latest.getSpec().setSize(restoredSize);
+                            AttachmentMetadata.markRestored(latest);
+                            return Mono.just(latest);
+                        }))
                 .switchIfEmpty(Mono.error(new CompressionException(
                         CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
                         CompressionException.ErrorScope.ATTACHMENT,

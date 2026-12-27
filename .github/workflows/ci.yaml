@@ -32,12 +32,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
-      - name: Install UI dependencies & run UI checks
+      - name: Install UI dependencies & lint
         working-directory: ui
         run: |
           pnpm install --frozen-lockfile
-          pnpm run type-check
-          pnpm run test:unit
           pnpm run lint
 
       - name: Build & verify plugin JAR

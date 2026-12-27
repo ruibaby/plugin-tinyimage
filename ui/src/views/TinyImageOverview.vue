@@ -75,11 +75,13 @@ const {
 } = useQuery({
   queryKey: ['plugin:tinyimage:stats'],
   queryFn: async () => {
-    const { data } = await tinyImageConsoleApi.getTinyImageStats({ limit: 0 })
+    const { data } = await tinyImageConsoleApi.getTinyImageStats()
     return data
   },
   refetchInterval: (current) => (current?.processingCount ? 1500 : false),
 })
+
+const activePollInterval = computed(() => (stats.value?.processingCount ? 1500 : false))
 
 const {
   data: recordsPage,
@@ -99,7 +101,7 @@ const {
     return data
   },
   keepPreviousData: true,
-  refetchInterval: () => (stats.value?.processingCount ? 1500 : false),
+  refetchInterval: activePollInterval,
 })
 
 const {
@@ -157,6 +159,42 @@ const viewOptions = computed<SegmentedControlOption<ActiveView>[]>(() => {
     },
   ]
 })
+
+watch(
+  () => route.query.view,
+  (next) => {
+    activeView.value = next === 'trash' ? 'trash' : 'records'
+  },
+)
+
+watch(
+  () => route.query.keyword,
+  (next) => {
+    const nextKeyword = typeof next === 'string' ? next : ''
+    if (nextKeyword !== keyword.value) {
+      keyword.value = nextKeyword
+      page.value = 1
+    }
+  },
+)
+
+watch(
+  () => recordsPage.value,
+  (current) => {
+    if (current && current.totalPages > 0 && page.value > current.totalPages) {
+      page.value = current.totalPages
+    }
+  },
+)
+
+watch(
+  () => trashPageData.value,
+  (current) => {
+    if (current && current.totalPages > 0 && trashPage.value > current.totalPages) {
+      trashPage.value = current.totalPages
+    }
+  },
+)
 
 watch(
   () => stats.value,

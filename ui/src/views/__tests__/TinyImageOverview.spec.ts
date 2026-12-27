@@ -197,7 +197,6 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
       supportsConnectionTest: true,
       tracksMonthlyQuota: true,
     },
-    availableProviders: [],
     autoCompress: true,
     backupOriginal: true,
     backupRetentionDays: 30,
@@ -227,14 +226,12 @@ function makeStats(overrides: Partial<TinyImageStats> = {}): TinyImageStats {
     savedBytes: 4 * 1024 * 1024,
     compressedOriginalBytes: 8 * 1024 * 1024,
     averageSavedPercent: 50,
-    formatBreakdown: [],
     monthUsageCount: 18,
     monthlyQuotaLimit: 500,
     usageMonth: '2026-12',
     queueHaltedCode: undefined,
     queueHaltedMessage: undefined,
     generatedAt: '2026-12-26T00:00:00Z',
-    records: [],
     ...overrides,
   }
 }
@@ -377,11 +374,13 @@ describe('TinyImageOverview', () => {
     expect(wrapper.text()).toContain('已缩放')
     expect(wrapper.text()).toContain('broken.jpg')
 
-    // Thumbnail rendered via utils.attachment.getThumbnailUrl for record with permalink,
-    // and format badge rendered as fallback when permalink is absent
+    // Thumbnail rendered via utils.attachment.getThumbnailUrl with cache-busting timestamp
+    // for record with permalink, and format badge rendered as fallback when permalink is absent
     const thumb = wrapper.find('img.ti-record__thumb')
     expect(thumb.exists()).toBe(true)
-    expect(thumb.attributes('src')).toBe('/upload/hero.png?width=400')
+    expect(thumb.attributes('src')).toBe(
+      `/upload/hero.png?width=400&v=${Date.parse('2026-12-26T08:00:00Z')}`,
+    )
     expect(wrapper.find('.ti-record__type').text()).toBe('JPEG')
 
     // Attachment link passes `name` query param to auto-open detail modal
@@ -623,5 +622,21 @@ describe('TinyImageOverview', () => {
     await wrapper.find('[data-testid="action-bar-close"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="action-bar"]').exists()).toBe(false)
+  })
+
+  it('syncs route keyword and view query changes after mount', async () => {
+    const { wrapper, router } = await mountOverview()
+    const listRecordsSpy = vi.mocked(tinyImageConsoleApi.listTinyImageRecords)
+
+    await router.push({ name: 'TinyImageOverview', query: { keyword: 'hero.png' } })
+    await flushPromises()
+
+    expect(listRecordsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ keyword: 'hero.png', page: 1 }),
+    )
+
+    await router.push({ name: 'TinyImageOverview', query: { view: 'trash' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前保留 2 张原图备份')
   })
 })

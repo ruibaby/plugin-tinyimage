@@ -2,8 +2,6 @@ package cc.ryanc.tinyimage.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -104,35 +102,9 @@ class AttachmentCompressionServiceTest {
             return Mono.just(invocation.getArgument(0));
         });
         when(recordStore.markRunning(eq(RECORD_NAME), any(Instant.class))).thenReturn(Mono.just(record()));
-        when(recordStore.markCompressed(
-                        anyString(),
-                        anyString(),
-                        anyLong(),
-                        anyLong(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        anyBoolean(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any()))
+        when(recordStore.markCompressed(anyString(), any(CompressionRecordStore.CompressedRecordUpdate.class)))
                 .thenReturn(Mono.just(record()));
-        when(recordStore.markSkipped(
-                        anyString(),
-                        anyString(),
-                        anyLong(),
-                        anyLong(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any()))
+        when(recordStore.markSkipped(anyString(), any(CompressionRecordStore.SkippedRecordUpdate.class)))
                 .thenReturn(Mono.just(record()));
         when(recordStore.markFailed(anyString(), anyString(), anyString())).thenReturn(Mono.just(record()));
         when(recordStore.requeueForRecovery(anyString())).thenReturn(Mono.just(record()));
@@ -180,24 +152,20 @@ class AttachmentCompressionServiceTest {
                 .containsEntry(AttachmentMetadata.ORIGINAL_SIZE, "22")
                 .containsEntry(AttachmentMetadata.SAVED_BYTES, "17")
                 .doesNotContainKeys(AttachmentMetadata.STATUS, AttachmentMetadata.PROVIDER, AttachmentMetadata.RESIZED);
-        var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
-        verify(recordStore)
-                .markCompressed(
-                        eq(RECORD_NAME),
-                        eq(PROVIDER_ID),
-                        eq(22L),
-                        eq(5L),
-                        eq(2000),
-                        eq(1000),
-                        eq(1000),
-                        eq(500),
-                        eq(true),
-                        eq(12),
-                        eq("2026-12"),
-                        any(Instant.class),
-                        any(Instant.class),
-                        backupCaptor.capture());
-        var storedBackup = backupCaptor.getValue();
+        var updateCaptor = ArgumentCaptor.forClass(CompressionRecordStore.CompressedRecordUpdate.class);
+        verify(recordStore).markCompressed(eq(RECORD_NAME), updateCaptor.capture());
+        var recordUpdate = updateCaptor.getValue();
+        assertThat(recordUpdate.providerId()).isEqualTo(PROVIDER_ID);
+        assertThat(recordUpdate.originalSize()).isEqualTo(22L);
+        assertThat(recordUpdate.compressedSize()).isEqualTo(5L);
+        assertThat(recordUpdate.originalWidth()).isEqualTo(2000);
+        assertThat(recordUpdate.originalHeight()).isEqualTo(1000);
+        assertThat(recordUpdate.compressedWidth()).isEqualTo(1000);
+        assertThat(recordUpdate.compressedHeight()).isEqualTo(500);
+        assertThat(recordUpdate.resized()).isTrue();
+        assertThat(recordUpdate.usageCount()).isEqualTo(12);
+        assertThat(recordUpdate.usageMonth()).isEqualTo("2026-12");
+        var storedBackup = recordUpdate.backup();
         assertThat(storedBackup).isNotNull();
         assertThat(storedBackup.size()).isEqualTo(22L);
         assertThat(Files.readString(originalBackupStore.resolveReadableBackupBlocking(storedBackup.fileName())))
@@ -217,24 +185,10 @@ class AttachmentCompressionServiceTest {
                 .block();
 
         assertThat(outcome.status()).isEqualTo(AttachmentCompressionService.ProcessOutcome.Status.COMPLETED);
-        var backupCaptor = ArgumentCaptor.forClass(OriginalBackupStore.StoredBackup.class);
-        verify(recordStore)
-                .markCompressed(
-                        eq(RECORD_NAME),
-                        eq(PROVIDER_ID),
-                        eq(22L),
-                        eq(5L),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        eq(false),
-                        eq(12),
-                        eq("2026-12"),
-                        any(Instant.class),
-                        any(Instant.class),
-                        backupCaptor.capture());
-        assertThat(backupCaptor.getValue()).isNull();
+        var updateCaptor = ArgumentCaptor.forClass(CompressionRecordStore.CompressedRecordUpdate.class);
+        verify(recordStore).markCompressed(eq(RECORD_NAME), updateCaptor.capture());
+        assertThat(updateCaptor.getValue().resized()).isFalse();
+        assertThat(updateCaptor.getValue().backup()).isNull();
     }
 
     @Test
@@ -324,21 +278,7 @@ class AttachmentCompressionServiceTest {
         assertThat(Files.readString(sourceFile)).isEqualTo("original-image-content");
         verify(recordStore).markFailed(eq(RECORD_NAME), eq("unknown"), anyString());
         verify(recordStore, never())
-                .markCompressed(
-                        anyString(),
-                        anyString(),
-                        anyLong(),
-                        anyLong(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        anyBoolean(),
-                        any(),
-                        any(),
-                        any(),
-                        any(),
-                        any());
+                .markCompressed(anyString(), any(CompressionRecordStore.CompressedRecordUpdate.class));
         assertThat(compressed).doesNotExist();
         assertThat(originalBackupStore.trashRoot().resolve(RECORD_NAME + ".orig"))
                 .doesNotExist();

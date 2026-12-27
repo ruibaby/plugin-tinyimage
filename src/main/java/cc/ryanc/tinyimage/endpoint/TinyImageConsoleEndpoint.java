@@ -58,12 +58,6 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
                         builder -> builder.operationId("GetTinyImageStats")
                                 .tag(TAG)
                                 .description("Get TinyImage compression statistics, configuration, and quota.")
-                                .parameter(parameterBuilder()
-                                        .in(ParameterIn.QUERY)
-                                        .name("limit")
-                                        .implementation(Integer.class)
-                                        .required(false)
-                                        .description("Maximum recent records to embed (0 to 100)."))
                                 .response(responseBuilder().implementation(TinyImageStats.class)))
                 .GET(
                         "/records",
@@ -193,13 +187,7 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> getStats(ServerRequest request) {
-        Integer limit;
-        try {
-            limit = request.queryParam("limit").map(Integer::valueOf).orElse(null);
-        } catch (NumberFormatException error) {
-            return Mono.error(new ServerWebInputException("limit 参数无效"));
-        }
-        return statsService.getStats(limit).flatMap(stats -> ServerResponse.ok().bodyValue(stats));
+        return statsService.getStats().flatMap(stats -> ServerResponse.ok().bodyValue(stats));
     }
 
     private Mono<ServerResponse> listRecords(ServerRequest request) {
@@ -281,7 +269,6 @@ public class TinyImageConsoleEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> testProvider(ServerRequest request) {
         return jobService
                 .testActiveProviderConnection()
-                .onErrorMap(CompressionException.class, error -> new ServerWebInputException(error.getMessage()))
                 .flatMap(result -> ServerResponse.ok().bodyValue(result));
     }
 

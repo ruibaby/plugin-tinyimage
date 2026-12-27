@@ -5,6 +5,7 @@ import type {
   TinyImageStats,
 } from '@/api/tinyimage'
 import {
+  appendCacheVersion,
   dimensionsLabel,
   formatBytes,
   formatDateTime,
@@ -134,14 +135,15 @@ const thumbnailUrl = (record: CompressionRecordView, index: number) => {
   if (!permalink || failedThumbKeys.value[thumbKey(record, index)]) {
     return null
   }
-  return utils.attachment.getThumbnailUrl(permalink, 'S')
+  return appendCacheVersion(utils.attachment.getThumbnailUrl(permalink, 'S'), recordTime(record))
 }
 
 const handleThumbnailError = (event: Event, record: CompressionRecordView, index: number) => {
   const permalink = record.permalink?.trim()
+  const fallbackUrl = permalink ? appendCacheVersion(permalink, recordTime(record)) : null
   const img = event.target as HTMLImageElement | null
-  if (permalink && img && img.getAttribute('src') !== permalink) {
-    utils.attachment.handleThumbnailError(event, permalink)
+  if (fallbackUrl && img && img.getAttribute('src') !== fallbackUrl) {
+    utils.attachment.handleThumbnailError(event, fallbackUrl)
     return
   }
   failedThumbKeys.value = {

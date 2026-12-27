@@ -15,16 +15,7 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
-import type { CompressionRecordView } from './compression-record-view';
-// May contain unused imports in some cases
-// @ts-ignore
-import type { FormatBreakdown } from './format-breakdown';
-// May contain unused imports in some cases
-// @ts-ignore
 import type { ProviderCapabilities } from './provider-capabilities';
-// May contain unused imports in some cases
-// @ts-ignore
-import type { ProviderSummary } from './provider-summary';
 
 /**
  * 
@@ -38,12 +29,6 @@ export interface TinyImageStats {
      * @memberof TinyImageStats
      */
     'autoCompress': boolean;
-    /**
-     * 
-     * @type {Array<ProviderSummary>}
-     * @memberof TinyImageStats
-     */
-    'availableProviders': Array<ProviderSummary>;
     /**
      * 
      * @type {number}
@@ -79,7 +64,7 @@ export interface TinyImageStats {
      * @type {ProviderCapabilities}
      * @memberof TinyImageStats
      */
-    'capabilities'?: ProviderCapabilities;
+    'capabilities'?: ProviderCapabilities | null;
     /**
      * 
      * @type {number}
@@ -140,12 +125,6 @@ export interface TinyImageStats {
      * @memberof TinyImageStats
      */
     'failedCount': number;
-    /**
-     * 
-     * @type {Array<FormatBreakdown>}
-     * @memberof TinyImageStats
-     */
-    'formatBreakdown': Array<FormatBreakdown>;
     /**
      * 
      * @type {string}
@@ -236,12 +215,6 @@ export interface TinyImageStats {
      * @memberof TinyImageStats
      */
     'queuedCount': number;
-    /**
-     * 
-     * @type {Array<CompressionRecordView>}
-     * @memberof TinyImageStats
-     */
-    'records': Array<CompressionRecordView>;
     /**
      * 
      * @type {boolean}

@@ -5,23 +5,20 @@ import cc.ryanc.tinyimage.config.TinyImageSettings;
 import cc.ryanc.tinyimage.core.CompressionJobService;
 import cc.ryanc.tinyimage.core.CompressionRecordStore;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
+import cc.ryanc.tinyimage.extension.CompressionStatus;
 import cc.ryanc.tinyimage.provider.CompressionProvider;
-import cc.ryanc.tinyimage.provider.CompressionProviderRegistry;
 import cc.ryanc.tinyimage.provider.ProviderHealth;
 import cc.ryanc.tinyimage.provider.ProviderQuotaTracker;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Collection;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -35,17 +32,11 @@ import run.halo.app.extension.ReactiveExtensionClient;
 @Service
 public class TinyImageStatsService {
 
-    private static final int DEFAULT_RECORD_LIMIT = 20;
-
-    private static final int MAX_RECORD_LIMIT = 100;
-
     private static final int DEFAULT_PAGE_SIZE = 20;
 
     private static final int MAX_PAGE_SIZE = 100;
 
     private final CompressionJobService jobService;
-
-    private final CompressionProviderRegistry providerRegistry;
 
     private final CompressionRecordStore recordStore;
 
@@ -54,27 +45,33 @@ public class TinyImageStatsService {
     @Nullable
     private final ReactiveExtensionClient client;
 
-    private final ConcurrentHashMap<String, CompressionRecord> recordIndex = new ConcurrentHashMap<>();
-
-    private final AtomicBoolean indexLoaded = new AtomicBoolean(false);
-
-    private final AtomicLong indexSeq = new AtomicLong(0);
-
-    private final AtomicLong syncedStoreVersion = new AtomicLong(-1);
-
-    private final AtomicReference<CachedAggregate> aggregateCache = new AtomicReference<>();
-
     private final Object indexLock = new Object();
+
+    private final Map<String, RecordSummary> recordIndex = new HashMap<>();
+
+    private final Map<String, Optional<RecordSummary>> pendingMutations = new LinkedHashMap<>();
+
+    private boolean indexLoaded = false;
+
+    private boolean indexLoading = false;
+
+    private long indexSeq = 0;
+
+    private long syncedStoreVersion = -1;
+
+    @Nullable
+    private Mono<Void> inFlightLoad;
+
+    @Nullable
+    private CachedAggregate aggregateCache;
 
     @Autowired
     public TinyImageStatsService(
             CompressionJobService jobService,
-            CompressionProviderRegistry providerRegistry,
             CompressionRecordStore recordStore,
             ProviderQuotaTracker quotaTracker,
             @Nullable ReactiveExtensionClient client) {
         this.jobService = jobService;
-        this.providerRegistry = providerRegistry;
         this.recordStore = recordStore;
         this.quotaTracker = quotaTracker;
         this.client = client;
@@ -88,13 +85,15 @@ public class TinyImageStatsService {
                 if (!StringUtils.hasText(name)) {
                     return;
                 }
+                var summary = RecordSummary.from(record);
                 synchronized (indexLock) {
-                    if (!indexLoaded.get()) {
-                        return;
+                    if (indexLoaded) {
+                        recordIndex.put(name, summary);
+                        indexSeq++;
+                        syncedStoreVersion = Math.max(syncedStoreVersion, recordStore.mutationVersion());
+                    } else if (indexLoading) {
+                        pendingMutations.put(name, Optional.of(summary));
                     }
-                    recordIndex.put(name, record);
-                    indexSeq.incrementAndGet();
-                    syncedStoreVersion.accumulateAndGet(recordStore.mutationVersion(), Math::max);
                 }
             }
 
@@ -104,28 +103,24 @@ public class TinyImageStatsService {
                     return;
                 }
                 synchronized (indexLock) {
-                    if (!indexLoaded.get()) {
-                        return;
+                    if (indexLoaded) {
+                        recordIndex.remove(recordName);
+                        indexSeq++;
+                        syncedStoreVersion = Math.max(syncedStoreVersion, recordStore.mutationVersion());
+                    } else if (indexLoading) {
+                        pendingMutations.put(recordName, Optional.empty());
                     }
-                    recordIndex.remove(recordName);
-                    indexSeq.incrementAndGet();
-                    syncedStoreVersion.accumulateAndGet(recordStore.mutationVersion(), Math::max);
                 }
             }
         });
     }
 
     TinyImageStatsService(
-            CompressionJobService jobService,
-            CompressionProviderRegistry providerRegistry,
-            CompressionRecordStore recordStore,
-            ProviderQuotaTracker quotaTracker) {
-        this(jobService, providerRegistry, recordStore, quotaTracker, null);
+            CompressionJobService jobService, CompressionRecordStore recordStore, ProviderQuotaTracker quotaTracker) {
+        this(jobService, recordStore, quotaTracker, null);
     }
 
-    public Mono<TinyImageStats> getStats(@Nullable Integer requestedLimit) {
-        int limit =
-                requestedLimit == null ? DEFAULT_RECORD_LIMIT : Math.max(0, Math.min(requestedLimit, MAX_RECORD_LIMIT));
+    public Mono<TinyImageStats> getStats() {
         return jobService.resolveConfiguration().flatMap(resolution -> {
             var settings = resolution.settings();
             var provider = resolution.provider();
@@ -136,13 +131,7 @@ public class TinyImageStatsService {
                     : provider.monthlyQuotaLimit().map(Optional::of).defaultIfEmpty(Optional.empty());
             var coverageMono = jobService.computeLibraryCoverage(settings, provider);
             var aggregateMono = loadAggregate(providerId, currentMonth);
-            var recentRecordsMono = limit <= 0
-                    ? Mono.just(List.<CompressionRecordView>of())
-                    : recordStore
-                            .listPage(null, null, null, 1, limit)
-                            .flatMap(page -> toViewsWithPermalinks(page.getItems()))
-                            .defaultIfEmpty(List.of());
-            return Mono.zip(quotaLimitMono, coverageMono, aggregateMono, recentRecordsMono)
+            return Mono.zip(quotaLimitMono, coverageMono, aggregateMono)
                     .map(tuple -> buildStats(
                             settings,
                             provider,
@@ -150,7 +139,6 @@ public class TinyImageStatsService {
                             tuple.getT1().orElse(null),
                             tuple.getT2(),
                             tuple.getT3(),
-                            tuple.getT4(),
                             providerId,
                             currentMonth));
         });
@@ -181,52 +169,82 @@ public class TinyImageStatsService {
     }
 
     private Mono<RecordAggregate> loadAggregate(String providerId, String currentMonth) {
-        long storeVersion = recordStore.mutationVersion();
-        boolean needsInitialLoad = !indexLoaded.get();
-        boolean externalVersionChanged = !needsInitialLoad && syncedStoreVersion.get() != storeVersion;
-        if (!needsInitialLoad && !externalVersionChanged) {
-            long seq = indexSeq.get();
-            var cached = aggregateCache.get();
-            if (cached != null
-                    && cached.indexSeq() == seq
-                    && cached.providerId().equals(providerId)
-                    && cached.usageMonth().equals(currentMonth)) {
-                return Mono.just(cached.aggregate());
+        Mono<Void> loadMono;
+        synchronized (indexLock) {
+            long storeVersion = recordStore.mutationVersion();
+            if (indexLoaded && syncedStoreVersion == storeVersion) {
+                return Mono.just(computeOrGetCachedAggregateLocked(providerId, currentMonth));
             }
-            var aggregate = aggregateRecords(recordIndex.values(), providerId, currentMonth);
-            aggregateCache.set(new CachedAggregate(seq, providerId, currentMonth, aggregate));
-            return Mono.just(aggregate);
+            if (inFlightLoad == null) {
+                indexLoaded = false;
+                indexLoading = true;
+                pendingMutations.clear();
+                inFlightLoad = recordStore
+                        .listAll()
+                        .collectList()
+                        .doOnNext(records -> {
+                            synchronized (indexLock) {
+                                recordIndex.clear();
+                                for (var record : records) {
+                                    var name = record.getMetadata() == null
+                                            ? null
+                                            : record.getMetadata().getName();
+                                    if (StringUtils.hasText(name)) {
+                                        recordIndex.put(name, RecordSummary.from(record));
+                                    }
+                                }
+                                for (var entry : pendingMutations.entrySet()) {
+                                    if (entry.getValue().isPresent()) {
+                                        recordIndex.put(
+                                                entry.getKey(), entry.getValue().get());
+                                    } else {
+                                        recordIndex.remove(entry.getKey());
+                                    }
+                                }
+                                pendingMutations.clear();
+                                indexLoading = false;
+                                indexLoaded = true;
+                                syncedStoreVersion = recordStore.mutationVersion();
+                                indexSeq++;
+                                aggregateCache = null;
+                                inFlightLoad = null;
+                            }
+                        })
+                        .doOnError(ignored -> resetLoadStateLocked())
+                        .then()
+                        .cache();
+            }
+            loadMono = inFlightLoad;
         }
-        long versionBeforeLoad = storeVersion;
-        return recordStore.listAll().collectList().map(records -> {
+        return loadMono.then(Mono.fromSupplier(() -> {
             synchronized (indexLock) {
-                recordIndex.clear();
-                for (var record : records) {
-                    var name = record.getMetadata() == null
-                            ? null
-                            : record.getMetadata().getName();
-                    if (StringUtils.hasText(name)) {
-                        recordIndex.put(name, record);
-                    }
-                }
-                long versionAfterLoad = recordStore.mutationVersion();
-                if (versionAfterLoad == versionBeforeLoad) {
-                    indexLoaded.set(true);
-                    syncedStoreVersion.set(versionBeforeLoad);
-                } else {
-                    indexLoaded.set(false);
-                    syncedStoreVersion.set(-1);
-                }
-                long seq = indexSeq.incrementAndGet();
-                var aggregate = aggregateRecords(recordIndex.values(), providerId, currentMonth);
-                aggregateCache.set(new CachedAggregate(seq, providerId, currentMonth, aggregate));
-                return aggregate;
+                return computeOrGetCachedAggregateLocked(providerId, currentMonth);
             }
-        });
+        }));
     }
 
-    private RecordAggregate aggregateRecords(
-            Collection<CompressionRecord> records, String providerId, String currentMonth) {
+    private void resetLoadStateLocked() {
+        synchronized (indexLock) {
+            indexLoading = false;
+            pendingMutations.clear();
+            inFlightLoad = null;
+        }
+    }
+
+    private RecordAggregate computeOrGetCachedAggregateLocked(String providerId, String currentMonth) {
+        if (aggregateCache != null
+                && aggregateCache.indexSeq() == indexSeq
+                && aggregateCache.providerId().equals(providerId)
+                && aggregateCache.usageMonth().equals(currentMonth)) {
+            return aggregateCache.aggregate();
+        }
+        var aggregate = aggregateSummaries(recordIndex.values(), providerId, currentMonth);
+        aggregateCache = new CachedAggregate(indexSeq, providerId, currentMonth, aggregate);
+        return aggregate;
+    }
+
+    private RecordAggregate aggregateSummaries(
+            Collection<RecordSummary> summaries, String providerId, String currentMonth) {
         long compressedCount = 0;
         long skippedCount = 0;
         long failedCount = 0;
@@ -237,34 +255,23 @@ public class TinyImageStatsService {
         long backupTotalBytes = 0;
         long savedBytes = 0;
         long compressedOriginalBytes = 0;
-        var formatTotals = new LinkedHashMap<String, FormatAccumulator>();
 
         Instant latestUsageTimestamp = null;
         Integer latestRecordUsageCount = null;
 
-        for (var record : records) {
-            var spec = record.getSpec();
-            if (spec == null || spec.getStatus() == null) {
+        for (var summary : summaries) {
+            if (summary.status() == null) {
                 continue;
             }
-            if (StringUtils.hasText(spec.getBackupFileName())) {
+            if (summary.hasBackup()) {
                 backupCount++;
-                backupTotalBytes += nonNull(spec.getBackupSize());
+                backupTotalBytes += summary.backupSize();
             }
-            switch (spec.getStatus()) {
+            switch (summary.status()) {
                 case COMPRESSED -> {
                     compressedCount++;
-                    long orig = nonNull(spec.getOriginalSize());
-                    long saved = nonNull(spec.getSavedBytes());
-                    savedBytes += saved;
-                    compressedOriginalBytes += orig;
-                    var normalizedType = CompressionProvider.normalizeMediaType(spec.getMediaType());
-                    if (!normalizedType.isEmpty()) {
-                        var acc = formatTotals.computeIfAbsent(normalizedType, ignored -> new FormatAccumulator());
-                        acc.count++;
-                        acc.originalBytes += orig;
-                        acc.savedBytes += saved;
-                    }
+                    savedBytes += summary.savedBytes();
+                    compressedOriginalBytes += summary.originalSize();
                 }
                 case SKIPPED -> skippedCount++;
                 case FAILED -> failedCount++;
@@ -272,15 +279,15 @@ public class TinyImageStatsService {
                 case QUEUED -> queuedCount++;
                 case RUNNING -> runningCount++;
             }
-            if (providerId.equals(spec.getProvider())
-                    && currentMonth.equals(spec.getUsageMonth())
-                    && spec.getUsageCount() != null) {
-                Instant timestamp = record.resolveSortTime();
+            if (providerId.equals(summary.provider())
+                    && currentMonth.equals(summary.usageMonth())
+                    && summary.usageCount() != null) {
+                Instant timestamp = summary.sortTime();
                 if (latestRecordUsageCount == null
                         || (timestamp != null
                                 && (latestUsageTimestamp == null || timestamp.isAfter(latestUsageTimestamp)))) {
                     latestUsageTimestamp = timestamp;
-                    latestRecordUsageCount = spec.getUsageCount();
+                    latestRecordUsageCount = summary.usageCount();
                 }
             }
         }
@@ -289,16 +296,6 @@ public class TinyImageStatsService {
         long totalOperations = compressedCount + skippedCount + failedCount + restoredCount + processingCount;
         var averageSavedPercent =
                 compressedOriginalBytes > 0 ? roundPercent(savedBytes * 100.0 / compressedOriginalBytes) : 0.0;
-        var formatBreakdown = formatTotals.entrySet().stream()
-                .map(entry -> {
-                    var acc = entry.getValue();
-                    double pct = acc.originalBytes > 0 ? roundPercent(acc.savedBytes * 100.0 / acc.originalBytes) : 0.0;
-                    return new TinyImageStats.FormatBreakdown(
-                            entry.getKey(), acc.count, acc.originalBytes, acc.savedBytes, pct);
-                })
-                .sorted(Comparator.comparingLong(TinyImageStats.FormatBreakdown::savedBytes)
-                        .reversed())
-                .toList();
 
         return new RecordAggregate(
                 totalOperations,
@@ -314,7 +311,6 @@ public class TinyImageStatsService {
                 savedBytes,
                 compressedOriginalBytes,
                 averageSavedPercent,
-                formatBreakdown,
                 latestRecordUsageCount,
                 latestUsageTimestamp);
     }
@@ -326,7 +322,6 @@ public class TinyImageStatsService {
             @Nullable Integer monthlyQuotaLimit,
             CompressionJobService.LibraryCoverage coverage,
             RecordAggregate aggregate,
-            List<CompressionRecordView> views,
             String providerId,
             String currentMonth) {
         long monthUsageCount = resolveMonthUsageCount(
@@ -336,9 +331,6 @@ public class TinyImageStatsService {
         var supportedMediaTypes = provider == null
                 ? List.<String>of()
                 : provider.supportedMediaTypes().stream().sorted().toList();
-        var availableProviders = providerRegistry.all().stream()
-                .map(item -> new TinyImageStats.ProviderSummary(item.id(), item.displayName(), item.capabilities()))
-                .toList();
         var ready = provider != null && health.isReady();
         var configurationCode = provider == null
                 ? ConfigurationStatus.PROVIDER_UNAVAILABLE.getCode()
@@ -352,7 +344,6 @@ public class TinyImageStatsService {
                 configurationCode,
                 health.message(),
                 provider == null ? null : provider.capabilities(),
-                availableProviders,
                 settings.isAutoCompress(),
                 settings.isBackupOriginal(),
                 settings.getBackupRetentionDays(),
@@ -382,14 +373,12 @@ public class TinyImageStatsService {
                 aggregate.savedBytes(),
                 aggregate.compressedOriginalBytes(),
                 aggregate.averageSavedPercent(),
-                aggregate.formatBreakdown(),
                 monthUsageCount,
                 monthlyQuotaLimit,
                 currentMonth,
                 haltState == null ? null : haltState.code(),
                 haltState == null ? null : haltState.message(),
-                Instant.now(),
-                views);
+                Instant.now());
     }
 
     private long resolveMonthUsageCount(
@@ -484,7 +473,7 @@ public class TinyImageStatsService {
                 spec.getRestoredAt());
     }
 
-    private static long nonNull(Long value) {
+    private static long nonNull(@Nullable Long value) {
         return value == null ? 0L : value;
     }
 
@@ -492,10 +481,34 @@ public class TinyImageStatsService {
         return Math.round(value * 100.0) / 100.0;
     }
 
-    private static final class FormatAccumulator {
-        long count;
-        long originalBytes;
-        long savedBytes;
+    private record RecordSummary(
+            @Nullable CompressionStatus status,
+            @Nullable String provider,
+            long originalSize,
+            long savedBytes,
+            boolean hasBackup,
+            long backupSize,
+            @Nullable Integer usageCount,
+            @Nullable String usageMonth,
+            @Nullable Instant sortTime) {
+
+        static RecordSummary from(CompressionRecord record) {
+            var spec = record.getSpec();
+            if (spec == null) {
+                return new RecordSummary(null, null, 0L, 0L, false, 0L, null, null, record.resolveSortTime());
+            }
+            boolean hasBackup = StringUtils.hasText(spec.getBackupFileName());
+            return new RecordSummary(
+                    spec.getStatus(),
+                    spec.getProvider(),
+                    nonNull(spec.getOriginalSize()),
+                    nonNull(spec.getSavedBytes()),
+                    hasBackup,
+                    hasBackup ? nonNull(spec.getBackupSize()) : 0L,
+                    spec.getUsageCount(),
+                    spec.getUsageMonth(),
+                    record.resolveSortTime());
+        }
     }
 
     private record RecordAggregate(
@@ -512,7 +525,6 @@ public class TinyImageStatsService {
             long savedBytes,
             long compressedOriginalBytes,
             double averageSavedPercent,
-            List<TinyImageStats.FormatBreakdown> formatBreakdown,
             @Nullable Integer latestRecordUsageCount,
             @Nullable Instant latestUsageTimestamp) {}
 

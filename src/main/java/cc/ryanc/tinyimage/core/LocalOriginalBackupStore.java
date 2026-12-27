@@ -28,15 +28,11 @@ import run.halo.app.plugin.PluginsRootGetter;
 @Component
 public class LocalOriginalBackupStore implements OriginalBackupStore {
 
-    private static final String WORK_DIR_PROPERTY = "halo.work-dir";
-
     private static final String PLUGIN_DIR = "tinyimage";
 
     private static final String TRASH_DIR = "trash";
 
     private static final String BACKUP_SUFFIX = ".orig";
-
-    private static final long MIN_FREE_DISK_HEADROOM_BYTES = 5L * 1024 * 1024;
 
     private static final Pattern SAFE_FILE_NAME = Pattern.compile("^[a-zA-Z0-9._-]+$");
 
@@ -141,7 +137,7 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
                 Instant existingTime = Files.getLastModifiedTime(target).toInstant();
                 return new StoredBackup(fileName, existingSize, existingTime, false);
             }
-            ensureUsableSpace(realRoot, Files.size(originalFile));
+            LocalFileSupport.ensureUsableSpace(realRoot, Files.size(originalFile), "磁盘可用空间不足，无法保存原图到回收站");
             temp = Files.createTempFile(realRoot, ".tinyimage-trash-", ".tmp");
             Files.copy(originalFile, temp, StandardCopyOption.REPLACE_EXISTING);
             boolean created = linkWithoutReplacing(temp, target);
@@ -161,7 +157,7 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
             throw new CompressionException(
                     CompressionErrorCodes.FILE_IO, CompressionException.ErrorScope.ATTACHMENT, "无法保存原图到回收站", error);
         } finally {
-            deleteQuietly(temp);
+            LocalFileSupport.deleteQuietly(temp);
         }
     }
 
@@ -309,61 +305,10 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
         return results;
     }
 
-    @Override
-    public Mono<Void> deleteAll() {
-        return Mono.fromRunnable(this::deleteAllBlocking)
-                .subscribeOn(Schedulers.boundedElastic())
-                .then();
-    }
-
-    public void deleteAllBlocking() {
-        Path root = trashRoot();
-        if (!Files.isDirectory(root)) {
-            return;
-        }
-        try (var stream = Files.list(root)) {
-            stream.filter(path -> !Files.isSymbolicLink(path) && Files.isRegularFile(path))
-                    .forEach(this::deleteQuietly);
-        } catch (IOException error) {
-            log.warn("Failed to empty TinyImage trash directory: {}", error.getMessage());
-        }
-    }
-
     Path trashRoot() {
-        if (pluginsRootGetter != null) {
-            Path pluginsRoot = pluginsRootGetter.get();
-            if (pluginsRoot != null) {
-                return pluginsRoot
-                        .toAbsolutePath()
-                        .normalize()
-                        .resolve(PLUGIN_DIR)
-                        .resolve(TRASH_DIR);
-            }
-        }
-        if (environment != null) {
-            var configuredWorkDir = environment.getProperty(WORK_DIR_PROPERTY);
-            if (StringUtils.hasText(configuredWorkDir)) {
-                return Path.of(configuredWorkDir.trim())
-                        .toAbsolutePath()
-                        .normalize()
-                        .resolve("plugins")
-                        .resolve(PLUGIN_DIR)
-                        .resolve(TRASH_DIR);
-            }
-        }
-        if (backupRootGetter != null) {
-            Path backupRoot = backupRootGetter.get();
-            if (backupRoot != null && backupRoot.toAbsolutePath().normalize().getParent() != null) {
-                return backupRoot
-                        .toAbsolutePath()
-                        .normalize()
-                        .getParent()
-                        .resolve("plugins")
-                        .resolve(PLUGIN_DIR)
-                        .resolve(TRASH_DIR);
-            }
-        }
-        throw new IllegalStateException("Unable to resolve Halo plugin trash directory");
+        return LocalFileSupport.resolvePluginsRoot(environment, pluginsRootGetter, backupRootGetter)
+                .resolve(PLUGIN_DIR)
+                .resolve(TRASH_DIR);
     }
 
     private static String toBackupFileName(String recordName) {
@@ -381,17 +326,6 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
 
     private static boolean isSafeFileName(String fileName) {
         return !fileName.contains("..") && SAFE_FILE_NAME.matcher(fileName).matches();
-    }
-
-    private void deleteQuietly(@Nullable Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {
-            // Best-effort cleanup.
-        }
     }
 
     /**
@@ -413,21 +347,6 @@ public class LocalOriginalBackupStore implements OriginalBackupStore {
             } catch (FileAlreadyExistsException existsError) {
                 return false;
             }
-        }
-    }
-
-    private static void ensureUsableSpace(Path directory, long fileSize) {
-        try {
-            long usable = Files.getFileStore(directory).getUsableSpace();
-            long required = Math.max(0L, fileSize) * 2L + MIN_FREE_DISK_HEADROOM_BYTES;
-            if (usable < required) {
-                throw new CompressionException(
-                        CompressionErrorCodes.DISK_SPACE_LOW,
-                        CompressionException.ErrorScope.JOB,
-                        "磁盘可用空间不足，无法保存原图到回收站");
-            }
-        } catch (UnsupportedOperationException | IOException ignored) {
-            // Virtual or unsupported filesystems skip the pre-check and rely on I/O errors.
         }
     }
 

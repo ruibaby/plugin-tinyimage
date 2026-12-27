@@ -17,12 +17,10 @@ models/compression-record-view.ts
 models/connection-test-result.ts
 models/copy-operation.ts
 models/empty-trash-response.ts
-models/format-breakdown.ts
 models/index.ts
 models/json-patch-inner.ts
 models/move-operation.ts
 models/provider-capabilities.ts
-models/provider-summary.ts
 models/remove-operation.ts
 models/replace-operation.ts
 models/test-operation.ts

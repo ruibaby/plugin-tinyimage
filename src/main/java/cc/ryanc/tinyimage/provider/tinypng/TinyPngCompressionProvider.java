@@ -165,7 +165,7 @@ public class TinyPngCompressionProvider implements CompressionProvider {
             var preserveFields = buildPreserveFields(options, requestType);
             boolean needsTransform = resizeSpec != null || !preserveFields.isEmpty();
 
-            if (!needsTransform && (upload.outputSize() <= 0 || upload.outputSize() >= request.originalSize())) {
+            if (resizeSpec == null && (upload.outputSize() <= 0 || upload.outputSize() >= request.originalSize())) {
                 return Mono.just(new CompressionResult(
                         ID,
                         null,

@@ -328,6 +328,65 @@ class TinyPngClientTest {
     }
 
     @Test
+    void doesNotRetryResizeTransformAfterMidStreamDisconnectToProtectQuota() throws Exception {
+        var attempts = new AtomicInteger(0);
+        try (var rawServer = new ServerSocket(0, 10, java.net.InetAddress.getLoopbackAddress())) {
+            var serverThread = new Thread(() -> {
+                while (!rawServer.isClosed()) {
+                    try (var socket = rawServer.accept()) {
+                        var in = socket.getInputStream();
+                        var buf = new byte[4096];
+                        in.read(buf);
+                        attempts.incrementAndGet();
+                        var out = socket.getOutputStream();
+                        var partial = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Type: image/png\r\n"
+                                + "Content-Length: 10\r\n"
+                                + "Connection: close\r\n\r\n";
+                        out.write(partial.getBytes(StandardCharsets.US_ASCII));
+                        out.write(new byte[] {1, 2, 3});
+                        out.flush();
+                    } catch (IOException ignored) {
+                        // Server closed at end of test.
+                    }
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            var flakyUri = URI.create("http://127.0.0.1:" + rawServer.getLocalPort());
+            var client = new TinyPngClient(flakyUri);
+            try {
+                assertCompressionError(
+                        () -> client.transformAndDownload(
+                                        flakyUri.resolve("/output/resize"),
+                                        API_KEY,
+                                        new TinyPngClient.ResizeSpec("fit", 1024, 1024),
+                                        List.of())
+                                .block(),
+                        CompressionErrorCodes.NETWORK_ERROR);
+                assertThat(attempts.get()).isEqualTo(1);
+            } finally {
+                client.destroy();
+            }
+        }
+    }
+
+    @Test
+    void validateReturnsStructuredFailureOnTransportError() {
+        var closedBaseUri = URI.create("http://127.0.0.1:1");
+        var client = new TinyPngClient(closedBaseUri);
+        try {
+            var result = client.validate(API_KEY).block();
+            assertThat(result).isNotNull();
+            assertThat(result.valid()).isFalse();
+            assertThat(result.code()).isEqualTo(CompressionErrorCodes.NETWORK_ERROR);
+        } finally {
+            client.destroy();
+        }
+    }
+
+    @Test
     void allowsOnlyPrivateBaseUrlOverride() {
         var defaultClient = new TinyPngClient(
                 new MockEnvironment().withProperty("tinyimage.tinypng.base-url", "https://example.com"));

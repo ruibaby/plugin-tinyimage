@@ -21,7 +21,6 @@ public class CompressionRecord extends AbstractExtension {
     public static final String INDEX_DISPLAY_NAME = "spec.displayName";
     public static final String INDEX_PROVIDER = "spec.provider";
     public static final String INDEX_STATUS = "spec.status";
-    public static final String INDEX_USAGE_MONTH = "spec.usageMonth";
     public static final String INDEX_SORT_TIME = "spec.sortTime";
     public static final String INDEX_BACKUP_AVAILABLE = "spec.backupAvailable";
 

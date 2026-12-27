@@ -330,6 +330,62 @@ class CompressionJobServiceTest {
         verify(recordStore).markRestored(eq("rec-restored"), any(Instant.class));
     }
 
+    @Test
+    void cancelPendingCancelsScheduledRateLimitRetryTimersAndReleasesInFlight() {
+        when(compressionService.process(anyString(), eq("a1"), anyString(), any(), anyBoolean(), eq(true)))
+                .thenReturn(Mono.just(AttachmentCompressionService.ProcessOutcome.rateLimited("rate_limited", "限流")));
+
+        var att1 = attachment("a1", "image/png", 100_000L);
+        when(client.fetch(Attachment.class, "a1")).thenReturn(Mono.just(att1));
+
+        jobService.enqueueNames(List.of("a1")).block();
+        // Job hit RATE_LIMITED and is now waiting on a pending retry timer (holding inFlight)
+        assertThat(jobService.isAttachmentInFlight("a1")).isTrue();
+
+        var cancel = jobService.cancelPending().block();
+        assertThat(cancel).isNotNull();
+        assertThat(cancel.cancelled()).isEqualTo(1);
+        assertThat(cancel.running()).isEqualTo(0);
+        assertThat(jobService.isAttachmentInFlight("a1")).isFalse();
+        verify(recordStore).deleteIfQueued("rec-a1");
+        jobService.stop();
+    }
+
+    @Test
+    void enqueueOneReleasesInFlightWhenQueueHaltsBeforeMarkQueuedCompletes() {
+        var markQueuedSink = reactor.core.publisher.Sinks.<CompressionRecord>one();
+        var att1 = attachment("a1", "image/png", 100_000L);
+        var att2 = attachment("a2", "image/png", 100_000L);
+        when(client.fetch(Attachment.class, "a1")).thenReturn(Mono.just(att1));
+        when(client.fetch(Attachment.class, "a2")).thenReturn(Mono.just(att2));
+        when(recordStore.markQueued(eq(att1), anyString(), any())).thenReturn(markQueuedSink.asMono());
+        when(compressionService.process(anyString(), eq("a2"), anyString(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(Mono.just(
+                        AttachmentCompressionService.ProcessOutcome.circuitBroken("quota_exhausted", "额度已用完")));
+
+        var enqueueMono = jobService.enqueueNames(List.of("a1")).cache();
+        enqueueMono.subscribe();
+        assertThat(jobService.isAttachmentInFlight("a1")).isTrue();
+
+        // Meanwhile a2 trips the circuit breaker while a1's markQueued is still pending
+        jobService.enqueueNames(List.of("a2")).block();
+        assertThat(jobService.currentHaltState()).isNotNull();
+
+        // Now a1's markQueued completes — must reject enqueue, release inFlight, and delete queued record
+        var rec1 = new CompressionRecord();
+        var meta1 = new Metadata();
+        meta1.setName("rec-a1");
+        rec1.setMetadata(meta1);
+        markQueuedSink.tryEmitValue(rec1);
+
+        var summary = enqueueMono.block();
+        assertThat(summary).isNotNull();
+        assertThat(summary.queued()).isEqualTo(0);
+        assertThat(jobService.isAttachmentInFlight("a1")).isFalse();
+        verify(recordStore).deleteIfQueued("rec-a1");
+        jobService.stop();
+    }
+
     private static Attachment attachment(String name, String mediaType, long size) {
         return attachment(name, mediaType, size, "default-policy", null);
     }

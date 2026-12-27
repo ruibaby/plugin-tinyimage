@@ -140,13 +140,15 @@ public class TinyPngClient implements DisposableBean {
                 .uri(shrinkUri)
                 .headers(headers -> headers.setBasicAuth("api", apiKey, StandardCharsets.UTF_8))
                 .exchangeToMono(this::handleValidationResponse)
-                .onErrorMap(
-                        error -> error instanceof WebClientRequestException,
-                        error -> new CompressionException(
-                                CompressionErrorCodes.NETWORK_ERROR,
-                                CompressionException.ErrorScope.JOB,
-                                "无法连接 TinyPNG",
-                                error));
+                .onErrorResume(
+                        error -> !(error instanceof CompressionException) && isTransportFailure(error), error -> {
+                            log.warn("TinyPNG connection test failed due to transport error: {}", error.getMessage());
+                            return Mono.just(new ValidationResponse(
+                                    false, CompressionErrorCodes.NETWORK_ERROR, "无法连接 TinyPNG", null));
+                        })
+                .onErrorResume(
+                        CompressionException.class,
+                        error -> Mono.just(new ValidationResponse(false, error.getCode(), error.getMessage(), null)));
     }
 
     public Mono<UploadResponse> upload(Path sourceFile, String mediaType, String apiKey) {
@@ -170,7 +172,7 @@ public class TinyPngClient implements DisposableBean {
                             .body(BodyInserters.fromResource(new FileSystemResource(sourceFile)))
                             .exchangeToMono(this::handleUploadResponse);
                 })
-                .retryWhen(uploadRetrySpec())
+                .retryWhen(preResponseRetrySpec("upload"))
                 .onErrorMap(
                         error -> !(error instanceof CompressionException) && isTransportFailure(error),
                         error -> new CompressionException(
@@ -296,15 +298,19 @@ public class TinyPngClient implements DisposableBean {
                                 CompressionException.ErrorScope.JOB,
                                 "无法从 TinyPNG 获取处理结果",
                                 error))
-                .retryWhen(downloadRetrySpec("transformAndDownload"));
+                .retryWhen(
+                        resize != null
+                                ? preResponseRetrySpec("transformAndDownload(resize)")
+                                : downloadRetrySpec("transformAndDownload"));
     }
 
-    private Retry uploadRetrySpec() {
+    private Retry preResponseRetrySpec(String operation) {
         return Retry.backoff(UPLOAD_MAX_RETRIES, retryBackoff)
                 .maxBackoff(retryBackoff.multipliedBy(2))
                 .filter(TinyPngClient::isRetryableUploadFailure)
                 .doBeforeRetry(signal -> log.warn(
-                        "Retrying TinyPNG upload attempt {}/{} after pre-response connection failure: {}",
+                        "Retrying TinyPNG {} attempt {}/{} after pre-response connection failure: {}",
+                        operation,
                         signal.totalRetries() + 1,
                         UPLOAD_MAX_RETRIES,
                         signal.failure().getMessage()))

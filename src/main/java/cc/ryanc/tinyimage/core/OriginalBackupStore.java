@@ -28,8 +28,6 @@ public interface OriginalBackupStore {
 
     Mono<Void> delete(@Nullable String backupFileName);
 
-    Mono<Void> deleteAll();
-
     record StoredBackup(String fileName, long size, Instant createdAt, boolean newlyCreated) {
         public StoredBackup(String fileName, long size, Instant createdAt) {
             this(fileName, size, createdAt, true);

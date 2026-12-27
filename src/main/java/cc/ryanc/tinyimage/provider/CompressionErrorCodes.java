@@ -26,9 +26,7 @@ public final class CompressionErrorCodes {
     public static final String ATTACHMENT_CHANGED = "attachment_changed";
     public static final String ATTACHMENT_NOT_FOUND = "attachment_not_found";
     public static final String BACKUP_NOT_FOUND = "backup_not_found";
-    public static final String RESTORE_IN_PROGRESS = "restore_in_progress";
     public static final String QUEUE_HALTED = "queue_halted";
-    public static final String CANCELLED = "cancelled";
     public static final String UNKNOWN = "unknown";
 
     private CompressionErrorCodes() {}

@@ -1,5 +1,6 @@
 package cc.ryanc.tinyimage.core;
 
+import static run.halo.app.extension.index.query.Queries.equal;
 import static run.halo.app.extension.index.query.Queries.greaterThan;
 import static run.halo.app.extension.index.query.Queries.in;
 import static run.halo.app.extension.index.query.Queries.isNull;
@@ -87,6 +88,8 @@ public class CompressionJobService {
     private final OriginalBackupStore originalBackupStore;
 
     private final Queue<QueuedJob> queue = new ConcurrentLinkedQueue<>();
+
+    private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
 
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
 
@@ -187,13 +190,25 @@ public class CompressionJobService {
 
     public Mono<CancelSummary> cancelPending() {
         var cancelledJobs = new ArrayList<QueuedJob>();
+        var timersToCancel = new ArrayList<Disposable.Swap>();
         synchronized (pumpLock) {
             QueuedJob job;
             while ((job = queue.poll()) != null) {
                 cancelledJobs.add(job);
                 inFlight.remove(job.key());
             }
+            for (var pending : new ArrayList<>(pendingRetries)) {
+                if (pendingRetries.remove(pending)) {
+                    cancelledJobs.add(pending.job());
+                    inFlight.remove(pending.job().key());
+                    timersToCancel.add(pending.timer());
+                }
+            }
             clearHaltState();
+        }
+        for (var timer : timersToCancel) {
+            timer.dispose();
+            activeDisposables.remove(timer);
         }
         return Flux.fromIterable(cancelledJobs)
                 .flatMap(job -> recordStore.deleteIfQueued(job.recordName()), BATCH_ENQUEUE_CONCURRENCY)
@@ -326,15 +341,21 @@ public class CompressionJobService {
     }
 
     public void stop() {
-        enabled = false;
-        queue.clear();
-        for (var disposable : new ArrayList<>(activeDisposables)) {
+        List<Disposable.Swap> disposablesToCancel;
+        synchronized (pumpLock) {
+            enabled = false;
+            queue.clear();
+            pendingRetries.clear();
+            clearHaltState();
+            disposablesToCancel = new ArrayList<>(activeDisposables);
+            activeDisposables.clear();
+        }
+        for (var disposable : disposablesToCancel) {
             disposable.dispose();
         }
-        activeDisposables.clear();
+        running.set(0);
         inFlight.clear();
         coverageCache.set(null);
-        clearHaltState();
     }
 
     private Mono<Resolution> requireReadyContext() {
@@ -413,12 +434,30 @@ public class CompressionJobService {
                         inFlight.remove(key);
                     }
                 })
-                .map(record -> {
+                .flatMap(record -> {
                     var recordName = record.getMetadata().getName();
-                    queue.offer(new QueuedJob(
-                            key, recordName, attachmentName, providerId, options, settings.isBackupOriginal(), 0));
+                    boolean accepted;
+                    synchronized (pumpLock) {
+                        if (enabled && haltState.get() == null) {
+                            queue.offer(new QueuedJob(
+                                    key,
+                                    recordName,
+                                    attachmentName,
+                                    providerId,
+                                    options,
+                                    settings.isBackupOriginal(),
+                                    0));
+                            accepted = true;
+                        } else {
+                            inFlight.remove(key);
+                            accepted = false;
+                        }
+                    }
+                    if (!accepted) {
+                        return recordStore.deleteIfQueued(recordName).thenReturn(EnqueueOutcome.DISABLED);
+                    }
                     pump();
-                    return EnqueueOutcome.QUEUED;
+                    return Mono.just(EnqueueOutcome.QUEUED);
                 });
     }
 
@@ -497,7 +536,7 @@ public class CompressionJobService {
                 .andQuery(in("spec.mediaType", mediaTypeValues));
         long minBytes = settings.minFileSizeBytes();
         if (minBytes > 0) {
-            builder.andQuery(greaterThan("spec.size", minBytes - 1));
+            builder.andQuery(or(isNull("spec.size"), equal("spec.size", 0L), greaterThan("spec.size", minBytes - 1)));
         }
         var excludedGroups = settings.normalizedExcludedGroupNames();
         if (!excludedGroups.isEmpty()) {
@@ -695,17 +734,29 @@ public class CompressionJobService {
                         .markFailed(recordName, CompressionErrorCodes.ATTACHMENT_NOT_FOUND, "附件不存在")
                         .then(Mono.empty())))
                 .flatMap(attachment -> recordStore.requeueForRecovery(recordName))
-                .doOnNext(ignored -> {
-                    enqueued[0] = true;
-                    queue.offer(new QueuedJob(
-                            key,
-                            recordName,
-                            attachmentName,
-                            providerId,
-                            settings.toCompressionOptions(),
-                            settings.isBackupOriginal(),
-                            0));
+                .flatMap(ignored -> {
+                    boolean accepted;
+                    synchronized (pumpLock) {
+                        if (enabled && haltState.get() == null) {
+                            queue.offer(new QueuedJob(
+                                    key,
+                                    recordName,
+                                    attachmentName,
+                                    providerId,
+                                    settings.toCompressionOptions(),
+                                    settings.isBackupOriginal(),
+                                    0));
+                            enqueued[0] = true;
+                            accepted = true;
+                        } else {
+                            accepted = false;
+                        }
+                    }
+                    if (!accepted) {
+                        return recordStore.deleteIfQueued(recordName);
+                    }
                     pump();
+                    return Mono.empty();
                 })
                 .doFinally(signal -> {
                     if (!enqueued[0]) {
@@ -725,6 +776,8 @@ public class CompressionJobService {
                 running.incrementAndGet();
                 boolean willRetry = job.attempt() < MAX_RATE_LIMIT_RETRIES;
                 var swap = Disposables.swap();
+                var slotReleased = new AtomicBoolean(false);
+                var handedOffToRetry = new AtomicBoolean(false);
                 activeDisposables.add(swap);
                 swap.update(compressionService
                         .process(
@@ -734,13 +787,13 @@ public class CompressionJobService {
                                 job.options(),
                                 job.backupOriginal(),
                                 willRetry)
-                        .subscribe(outcome -> handleJobOutcome(job, outcome, swap), error -> {
-                            log.warn(
-                                    "Compression job errored for attachment {}: {}",
-                                    job.attachmentName(),
-                                    error.getMessage());
-                            finishJobSlot(job.key(), swap);
-                        }));
+                        .doFinally(signal -> finishJobSlot(job.key(), swap, slotReleased, handedOffToRetry.get()))
+                        .subscribe(
+                                outcome -> handleJobOutcome(job, outcome, handedOffToRetry),
+                                error -> log.warn(
+                                        "Compression job errored for attachment {}: {}",
+                                        job.attachmentName(),
+                                        error.getMessage())));
                 if (swap.isDisposed()) {
                     activeDisposables.remove(swap);
                 }
@@ -749,16 +802,16 @@ public class CompressionJobService {
     }
 
     private void handleJobOutcome(
-            QueuedJob job, AttachmentCompressionService.ProcessOutcome outcome, Disposable.Swap swap) {
+            QueuedJob job, AttachmentCompressionService.ProcessOutcome outcome, AtomicBoolean handedOffToRetry) {
         if (outcome.status() == AttachmentCompressionService.ProcessOutcome.Status.RATE_LIMITED
-                && enabled
                 && job.attempt() < MAX_RATE_LIMIT_RETRIES) {
-            running.decrementAndGet();
-            activeDisposables.remove(swap);
             int nextAttempt = job.attempt() + 1;
             Duration delay = Duration.ofSeconds(nextAttempt == 1 ? 2 : 5);
-            scheduleRetry(job.nextAttempt(), delay);
-            pump();
+            if (scheduleRetry(job.nextAttempt(), delay)) {
+                handedOffToRetry.set(true);
+            } else {
+                deleteQueuedRecordAsync(job.recordName());
+            }
             return;
         }
         if (outcome.status() == AttachmentCompressionService.ProcessOutcome.Status.CIRCUIT_BROKEN) {
@@ -766,35 +819,58 @@ public class CompressionJobService {
                     outcome.errorCode() == null ? CompressionErrorCodes.QUEUE_HALTED : outcome.errorCode(),
                     outcome.errorMessage() == null ? "平台返回不可恢复错误，队列已暂停" : outcome.errorMessage());
         }
-        finishJobSlot(job.key(), swap);
     }
 
-    private void scheduleRetry(QueuedJob retryJob, Duration delay) {
+    private boolean scheduleRetry(QueuedJob retryJob, Duration delay) {
         var timer = Disposables.swap();
-        activeDisposables.add(timer);
+        var pending = new PendingRetry(retryJob, timer);
+        synchronized (pumpLock) {
+            if (!enabled || haltState.get() != null) {
+                return false;
+            }
+            pendingRetries.add(pending);
+            activeDisposables.add(timer);
+        }
         timer.update(Mono.delay(delay)
                 .doFinally(signal -> {
                     activeDisposables.remove(timer);
                     if (signal == SignalType.CANCEL || signal == SignalType.ON_ERROR) {
-                        inFlight.remove(retryJob.key());
+                        synchronized (pumpLock) {
+                            if (pendingRetries.remove(pending)) {
+                                inFlight.remove(retryJob.key());
+                            }
+                        }
                     }
                 })
                 .subscribe(ignored -> {
-                    if (!enabled || haltState.get() != null) {
-                        inFlight.remove(retryJob.key());
-                        recordStore.deleteIfQueued(retryJob.recordName()).subscribe();
+                    boolean requeued;
+                    synchronized (pumpLock) {
+                        if (!pendingRetries.remove(pending)) {
+                            return;
+                        }
+                        if (enabled && haltState.get() == null) {
+                            queue.offer(retryJob);
+                            requeued = true;
+                        } else {
+                            inFlight.remove(retryJob.key());
+                            requeued = false;
+                        }
+                    }
+                    if (!requeued) {
+                        deleteQueuedRecordAsync(retryJob.recordName());
                         return;
                     }
-                    queue.offer(retryJob);
                     pump();
                 }));
         if (timer.isDisposed()) {
             activeDisposables.remove(timer);
         }
+        return true;
     }
 
     private void haltQueue(String errorCode, String errorMessage) {
         var drained = new ArrayList<QueuedJob>();
+        var timersToCancel = new ArrayList<Disposable.Swap>();
         synchronized (pumpLock) {
             haltState.set(new QueueHaltState(errorCode, errorMessage));
             QueuedJob remaining;
@@ -802,6 +878,17 @@ public class CompressionJobService {
                 drained.add(remaining);
                 inFlight.remove(remaining.key());
             }
+            for (var pending : new ArrayList<>(pendingRetries)) {
+                if (pendingRetries.remove(pending)) {
+                    drained.add(pending.job());
+                    inFlight.remove(pending.job().key());
+                    timersToCancel.add(pending.timer());
+                }
+            }
+        }
+        for (var timer : timersToCancel) {
+            timer.dispose();
+            activeDisposables.remove(timer);
         }
         if (!drained.isEmpty()) {
             log.warn("Circuit breaker triggered ({}): cancelled {} queued jobs", errorCode, drained.size());
@@ -819,11 +906,30 @@ public class CompressionJobService {
         }
     }
 
-    private void finishJobSlot(String key, Disposable.Swap swap) {
-        running.decrementAndGet();
-        inFlight.remove(key);
+    private void deleteQueuedRecordAsync(String recordName) {
+        var cleanup = Disposables.swap();
+        activeDisposables.add(cleanup);
+        cleanup.update(recordStore
+                .deleteIfQueued(recordName)
+                .doFinally(signal -> activeDisposables.remove(cleanup))
+                .subscribe(
+                        ignored -> {},
+                        error -> log.debug("Failed to clean up queued record {}: {}", recordName, error.getMessage())));
+        if (cleanup.isDisposed()) {
+            activeDisposables.remove(cleanup);
+        }
+    }
+
+    private void finishJobSlot(String key, Disposable.Swap swap, AtomicBoolean slotReleased, boolean handedOffToRetry) {
+        if (!slotReleased.compareAndSet(false, true)) {
+            return;
+        }
+        running.updateAndGet(current -> Math.max(0, current - 1));
         activeDisposables.remove(swap);
-        invalidateLibraryCoverageCache();
+        if (!handedOffToRetry) {
+            inFlight.remove(key);
+            invalidateLibraryCoverageCache();
+        }
         if (enabled && haltState.get() == null) {
             pump();
         }
@@ -858,6 +964,8 @@ public class CompressionJobService {
             Set<String> excludedGroups) {}
 
     private record CachedCoverage(CoverageCacheKey key, LibraryCoverage coverage, Instant computedAt) {}
+
+    private record PendingRetry(QueuedJob job, Disposable.Swap timer) {}
 
     private record QueuedJob(
             String key,

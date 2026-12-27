@@ -24,7 +24,7 @@ export default definePlugin({
         component: () => import('./views/TinyImageOverview.vue'),
         meta: {
           title: 'TinyImage 图片压缩',
-          description: '为附件库提供可扩展的图片压缩、上传后自动压缩、原图回收站恢复与压缩统计',
+          description: '基于 TinyPNG 为本地附件库提供图片自动压缩、批量优化与原图回收站恢复能力',
           searchable: true,
           permissions: ['*'],
           menu: {

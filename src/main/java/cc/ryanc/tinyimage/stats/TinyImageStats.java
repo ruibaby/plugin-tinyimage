@@ -15,7 +15,6 @@ public record TinyImageStats(
         @Schema(requiredMode = REQUIRED) String configurationCode,
         @Schema(requiredMode = REQUIRED) String configurationMessage,
         @Schema(nullable = true) @Nullable ProviderCapabilities capabilities,
-        @Schema(requiredMode = REQUIRED) List<ProviderSummary> availableProviders,
         @Schema(requiredMode = REQUIRED) boolean autoCompress,
         @Schema(requiredMode = REQUIRED) boolean backupOriginal,
         @Schema(requiredMode = REQUIRED) int backupRetentionDays,
@@ -45,24 +44,9 @@ public record TinyImageStats(
         @Schema(requiredMode = REQUIRED) long savedBytes,
         @Schema(requiredMode = REQUIRED) long compressedOriginalBytes,
         @Schema(requiredMode = REQUIRED) double averageSavedPercent,
-        @Schema(requiredMode = REQUIRED) List<FormatBreakdown> formatBreakdown,
         @Schema(requiredMode = REQUIRED) long monthUsageCount,
         @Schema(nullable = true) @Nullable Integer monthlyQuotaLimit,
         @Schema(requiredMode = REQUIRED) String usageMonth,
         @Schema(nullable = true) @Nullable String queueHaltedCode,
         @Schema(nullable = true) @Nullable String queueHaltedMessage,
-        @Schema(requiredMode = REQUIRED) Instant generatedAt,
-        @Schema(requiredMode = REQUIRED) List<CompressionRecordView> records) {
-
-    public record ProviderSummary(
-            @Schema(requiredMode = REQUIRED) String id,
-            @Schema(requiredMode = REQUIRED) String displayName,
-            @Schema(requiredMode = REQUIRED) ProviderCapabilities capabilities) {}
-
-    public record FormatBreakdown(
-            @Schema(requiredMode = REQUIRED) String mediaType,
-            @Schema(requiredMode = REQUIRED) long count,
-            @Schema(requiredMode = REQUIRED) long originalBytes,
-            @Schema(requiredMode = REQUIRED) long savedBytes,
-            @Schema(requiredMode = REQUIRED) double savedPercent) {}
-}
+        @Schema(requiredMode = REQUIRED) Instant generatedAt) {}

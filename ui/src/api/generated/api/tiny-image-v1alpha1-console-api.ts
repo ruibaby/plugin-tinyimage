@@ -207,11 +207,10 @@ export const TinyImageV1alpha1ConsoleApiAxiosParamCreator = function (configurat
         },
         /**
          * Get TinyImage compression statistics, configuration, and quota.
-         * @param {number} [limit] Maximum recent records to embed (0 to 100).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getTinyImageStats: async (limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getTinyImageStats: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/console.api.tinyimage.halo.run/v1alpha1/stats`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -231,10 +230,6 @@ export const TinyImageV1alpha1ConsoleApiAxiosParamCreator = function (configurat
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
-
-            if (limit !== undefined) {
-                localVarQueryParameter['limit'] = limit;
-            }
 
 
     
@@ -499,12 +494,11 @@ export const TinyImageV1alpha1ConsoleApiFp = function(configuration?: Configurat
         },
         /**
          * Get TinyImage compression statistics, configuration, and quota.
-         * @param {number} [limit] Maximum recent records to embed (0 to 100).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getTinyImageStats(limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TinyImageStats>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getTinyImageStats(limit, options);
+        async getTinyImageStats(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TinyImageStats>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getTinyImageStats(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['TinyImageV1alpha1ConsoleApi.getTinyImageStats']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -608,12 +602,11 @@ export const TinyImageV1alpha1ConsoleApiFactory = function (configuration?: Conf
         },
         /**
          * Get TinyImage compression statistics, configuration, and quota.
-         * @param {TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getTinyImageStats(requestParameters: TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<TinyImageStats> {
-            return localVarFp.getTinyImageStats(requestParameters.limit, options).then((request) => request(axios, basePath));
+        getTinyImageStats(options?: RawAxiosRequestConfig): AxiosPromise<TinyImageStats> {
+            return localVarFp.getTinyImageStats(options).then((request) => request(axios, basePath));
         },
         /**
          * List paginated TinyImage compression records with filters.
@@ -679,20 +672,6 @@ export interface TinyImageV1alpha1ConsoleApiDeleteTinyImageTrashRequest {
      * @memberof TinyImageV1alpha1ConsoleApiDeleteTinyImageTrash
      */
     readonly trashRecordsRequest: TrashRecordsRequest
-}
-
-/**
- * Request parameters for getTinyImageStats operation in TinyImageV1alpha1ConsoleApi.
- * @export
- * @interface TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest
- */
-export interface TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest {
-    /**
-     * Maximum recent records to embed (0 to 100).
-     * @type {number}
-     * @memberof TinyImageV1alpha1ConsoleApiGetTinyImageStats
-     */
-    readonly limit?: number
 }
 
 /**
@@ -830,13 +809,12 @@ export class TinyImageV1alpha1ConsoleApi extends BaseAPI {
 
     /**
      * Get TinyImage compression statistics, configuration, and quota.
-     * @param {TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof TinyImageV1alpha1ConsoleApi
      */
-    public getTinyImageStats(requestParameters: TinyImageV1alpha1ConsoleApiGetTinyImageStatsRequest = {}, options?: RawAxiosRequestConfig) {
-        return TinyImageV1alpha1ConsoleApiFp(this.configuration).getTinyImageStats(requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
+    public getTinyImageStats(options?: RawAxiosRequestConfig) {
+        return TinyImageV1alpha1ConsoleApiFp(this.configuration).getTinyImageStats(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

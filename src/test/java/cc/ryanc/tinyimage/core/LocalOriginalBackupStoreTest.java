@@ -50,19 +50,10 @@ class LocalOriginalBackupStoreTest {
         assertThat(Files.readString(resolved)).isEqualTo("original-bytes");
         assertThat(store.exists(stored.fileName()).block()).isTrue();
 
-        var stored2 = store.save("rec-2", source).block();
-        assertThat(stored2).isNotNull();
-
         store.delete(stored.fileName()).block();
         assertThat(store.exists(stored.fileName()).block()).isFalse();
         assertThat(store.exists("../secret.txt").block()).isFalse();
         assertThatThrownBy(() -> store.resolveReadableBackup(stored.fileName()).block())
-                .isInstanceOfSatisfying(
-                        CompressionException.class,
-                        err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.BACKUP_NOT_FOUND));
-
-        store.deleteAll().block();
-        assertThatThrownBy(() -> store.resolveReadableBackup(stored2.fileName()).block())
                 .isInstanceOfSatisfying(
                         CompressionException.class,
                         err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.BACKUP_NOT_FOUND));

@@ -29,10 +29,6 @@ import run.halo.app.plugin.PluginsRootGetter;
 @Component
 public class LocalAttachmentStore implements AttachmentContentStore {
 
-    private static final String WORK_DIR_PROPERTY = "halo.work-dir";
-
-    private static final long MIN_FREE_DISK_HEADROOM_BYTES = 5L * 1024 * 1024;
-
     @Nullable
     private final Environment environment;
 
@@ -129,7 +125,7 @@ public class LocalAttachmentStore implements AttachmentContentStore {
     public Path createBackupBlocking(Path target) {
         Path backup = null;
         try {
-            ensureUsableSpace(target.getParent(), Files.size(target));
+            LocalFileSupport.ensureUsableSpace(target.getParent(), Files.size(target), "磁盘可用空间不足，无法安全执行文件替换");
             backup = Files.createTempFile(target.getParent(), ".tinyimage-backup-", ".tmp");
             try {
                 Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
@@ -156,7 +152,7 @@ public class LocalAttachmentStore implements AttachmentContentStore {
     public void installBlocking(Path target, Path compressedFile) {
         Path temp = null;
         try {
-            ensureUsableSpace(target.getParent(), Files.size(compressedFile));
+            LocalFileSupport.ensureUsableSpace(target.getParent(), Files.size(compressedFile), "磁盘可用空间不足，无法安全执行文件替换");
             temp = Files.createTempFile(target.getParent(), ".tinyimage-new-", ".tmp");
             Files.copy(compressedFile, temp, StandardCopyOption.REPLACE_EXISTING);
             copyPermissions(target, temp);
@@ -222,41 +218,13 @@ public class LocalAttachmentStore implements AttachmentContentStore {
 
     @Override
     public void deleteQuietly(@Nullable Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {
-            // Best-effort cleanup of temporary files.
-        }
+        LocalFileSupport.deleteQuietly(path);
     }
 
     Path attachmentsRoot() {
-        Path workDir = resolveWorkDir();
-        return workDir.resolve("attachments").normalize();
-    }
-
-    private Path resolveWorkDir() {
-        if (environment != null) {
-            var configuredWorkDir = environment.getProperty(WORK_DIR_PROPERTY);
-            if (StringUtils.hasText(configuredWorkDir)) {
-                return Path.of(configuredWorkDir.trim()).toAbsolutePath().normalize();
-            }
-        }
-        if (pluginsRootGetter != null) {
-            Path pluginsRoot = pluginsRootGetter.get();
-            if (pluginsRoot != null && pluginsRoot.toAbsolutePath().normalize().getParent() != null) {
-                return pluginsRoot.toAbsolutePath().normalize().getParent();
-            }
-        }
-        if (backupRootGetter != null) {
-            Path backupRoot = backupRootGetter.get();
-            if (backupRoot != null && backupRoot.toAbsolutePath().normalize().getParent() != null) {
-                return backupRoot.toAbsolutePath().normalize().getParent();
-            }
-        }
-        throw new IllegalStateException("Unable to resolve Halo work directory");
+        return LocalFileSupport.resolveWorkDir(environment, pluginsRootGetter, backupRootGetter)
+                .resolve("attachments")
+                .normalize();
     }
 
     private static void copyPermissions(Path source, Path target) {
@@ -273,21 +241,6 @@ public class LocalAttachmentStore implements AttachmentContentStore {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException error) {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void ensureUsableSpace(Path directory, long fileSize) {
-        try {
-            long usable = Files.getFileStore(directory).getUsableSpace();
-            long required = Math.max(0L, fileSize) * 2L + MIN_FREE_DISK_HEADROOM_BYTES;
-            if (usable < required) {
-                throw new CompressionException(
-                        CompressionErrorCodes.DISK_SPACE_LOW,
-                        CompressionException.ErrorScope.JOB,
-                        "磁盘可用空间不足，无法安全执行文件替换");
-            }
-        } catch (UnsupportedOperationException | IOException ignored) {
-            // Virtual or unsupported filesystems skip the pre-check and rely on I/O errors.
         }
     }
 

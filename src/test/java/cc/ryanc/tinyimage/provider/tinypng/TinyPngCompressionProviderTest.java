@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cc.ryanc.tinyimage.config.ConfigurationStatus;
@@ -146,5 +148,38 @@ class TinyPngCompressionProviderTest {
                         CompressionException.class,
                         err -> assertThat(err.getCode()).isEqualTo(CompressionErrorCodes.FORMAT_CHANGED));
         assertThat(wrongMagicFile).doesNotExist();
+    }
+
+    @Test
+    void skipsStep2DownloadWhenNotImprovedAndNoResizeEvenWithPreserveMetadata(@TempDir Path tempDir)
+            throws IOException {
+        var tinyPngSettings = new TinyPngSettings();
+        tinyPngSettings.setApiKeySecretName("tinypng-secret");
+        when(settingsService.getProviderSettings(eq("tinypng"), eq(TinyPngSettings.class), any()))
+                .thenReturn(Mono.just(tinyPngSettings));
+        when(secretReader.read("tinypng-secret", "apiKey"))
+                .thenReturn(Mono.just(new SecretValueReader.SecretLookup("live-key", ConfigurationStatus.READY)));
+
+        var source = tempDir.resolve("src.png");
+        Files.write(source, new byte[] {1, 2, 3, 4});
+        var location = URI.create("https://api.tinify.com/output/not-smaller");
+        when(client.upload(source, "image/png", "live-key"))
+                .thenReturn(Mono.just(new TinyPngClient.UploadResponse(
+                        1000L, "image/png", 1050L, "image/png", 800, 600, location, 5)));
+
+        var req = new CompressionRequest(
+                "att-1",
+                "src.png",
+                "image/png",
+                source,
+                1000L,
+                new CompressionOptions(false, null, null, Set.of("copyright", "creation", "location")));
+        var result = provider.compress(req).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.improved()).isFalse();
+        assertThat(result.compressedFile()).isNull();
+        verify(client, never()).transformAndDownload(any(), any(), any(), any(), anyLong());
+        verify(client, never()).download(any(), any(), anyLong(), anyLong());
     }
 }

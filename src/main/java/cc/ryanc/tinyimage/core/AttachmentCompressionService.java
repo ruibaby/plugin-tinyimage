@@ -101,7 +101,10 @@ public class AttachmentCompressionService {
                     : attachment.getSpec().getSize();
             var now = Instant.now();
             return recordStore
-                    .markSkipped(recordName, providerId, size, size, null, null, null, null, null, null, startedAt, now)
+                    .markSkipped(
+                            recordName,
+                            new CompressionRecordStore.SkippedRecordUpdate(
+                                    providerId, size, size, null, null, null, null, null, null, startedAt, now))
                     .then();
         }
         var provider = providerRegistry
@@ -226,17 +229,18 @@ public class AttachmentCompressionService {
                 .then(Mono.defer(() -> recordStore
                         .markSkipped(
                                 recordName,
-                                providerId,
-                                originalSize,
-                                outputSize,
-                                result.originalWidth(),
-                                result.originalHeight(),
-                                result.compressedWidth(),
-                                result.compressedHeight(),
-                                result.usageCount(),
-                                result.usageMonth(),
-                                startedAt,
-                                finishedAt)
+                                new CompressionRecordStore.SkippedRecordUpdate(
+                                        providerId,
+                                        originalSize,
+                                        outputSize,
+                                        result.originalWidth(),
+                                        result.originalHeight(),
+                                        result.compressedWidth(),
+                                        result.compressedHeight(),
+                                        result.usageCount(),
+                                        result.usageMonth(),
+                                        startedAt,
+                                        finishedAt))
                         .onErrorResume(error -> {
                             log.warn("Failed to update skipped record for attachment {}", attachmentName, error);
                             return Mono.empty();
@@ -347,19 +351,20 @@ public class AttachmentCompressionService {
                 .flatMap(storedBackupOpt -> recordStore
                         .markCompressed(
                                 recordName,
-                                providerId,
-                                originalSize,
-                                compressedSize,
-                                result.originalWidth(),
-                                result.originalHeight(),
-                                result.compressedWidth(),
-                                result.compressedHeight(),
-                                result.resized(),
-                                result.usageCount(),
-                                result.usageMonth(),
-                                startedAt,
-                                finishedAt,
-                                storedBackupOpt.orElse(null))
+                                new CompressionRecordStore.CompressedRecordUpdate(
+                                        providerId,
+                                        originalSize,
+                                        compressedSize,
+                                        result.originalWidth(),
+                                        result.originalHeight(),
+                                        result.compressedWidth(),
+                                        result.compressedHeight(),
+                                        result.resized(),
+                                        result.usageCount(),
+                                        result.usageMonth(),
+                                        startedAt,
+                                        finishedAt,
+                                        storedBackupOpt.orElse(null)))
                         .onErrorResume(error -> {
                             log.warn(
                                     "Attachment {} was compressed but its record could not be updated; startup recovery will reconcile it",
@@ -437,22 +442,24 @@ public class AttachmentCompressionService {
             Instant compressedAt,
             boolean resized) {
         return updateHelper
-                .updateWithRetry(Attachment.class, attachmentName, latest -> {
-                    var latestPath = contentStore.resolveBlocking(latest);
-                    if (!latestPath.equals(expectedPath)) {
-                        return Mono.error(new CompressionException(
-                                CompressionErrorCodes.ATTACHMENT_CHANGED,
-                                CompressionException.ErrorScope.ATTACHMENT,
-                                "压缩期间附件路径已发生变化"));
-                    }
-                    if (latest.getSpec() == null) {
-                        latest.setSpec(new Attachment.AttachmentSpec());
-                    }
-                    AttachmentMetadata.markCompressed(
-                            latest, providerId, originalSize, compressedSize, compressedAt, resized);
-                    latest.getSpec().setSize(compressedSize);
-                    return Mono.just(latest);
-                })
+                .updateWithRetry(
+                        Attachment.class,
+                        attachmentName,
+                        latest -> contentStore.resolveReadableFile(latest).flatMap(latestPath -> {
+                            if (!latestPath.equals(expectedPath)) {
+                                return Mono.error(new CompressionException(
+                                        CompressionErrorCodes.ATTACHMENT_CHANGED,
+                                        CompressionException.ErrorScope.ATTACHMENT,
+                                        "压缩期间附件路径已发生变化"));
+                            }
+                            if (latest.getSpec() == null) {
+                                latest.setSpec(new Attachment.AttachmentSpec());
+                            }
+                            AttachmentMetadata.markCompressed(
+                                    latest, providerId, originalSize, compressedSize, compressedAt, resized);
+                            latest.getSpec().setSize(compressedSize);
+                            return Mono.just(latest);
+                        }))
                 .switchIfEmpty(Mono.error(new CompressionException(
                         CompressionErrorCodes.ATTACHMENT_NOT_FOUND,
                         CompressionException.ErrorScope.ATTACHMENT,

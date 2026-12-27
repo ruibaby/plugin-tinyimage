@@ -2,7 +2,6 @@ package cc.ryanc.tinyimage;
 
 import cc.ryanc.tinyimage.core.AttachmentAutoCompressionTrigger;
 import cc.ryanc.tinyimage.core.CompressionJobService;
-import cc.ryanc.tinyimage.core.OriginalBackupStore;
 import cc.ryanc.tinyimage.extension.CompressionRecord;
 import java.time.Instant;
 import java.util.Locale;
@@ -15,19 +14,10 @@ import run.halo.app.extension.index.IndexSpecs;
 import run.halo.app.plugin.BasePlugin;
 import run.halo.app.plugin.PluginContext;
 
-/**
- * Plugin main class to manage the lifecycle of the plugin.
- *
- * <p>This class must be public and have a public constructor.
- *
- * <p>Only one main class extending {@link BasePlugin} is allowed per plugin.
- *
- * @author ryanwang
- * @since 1.0.0
- */
+/** Main plugin lifecycle class for TinyImage. */
 @Slf4j
 @Component
-public class TinyimagePlugin extends BasePlugin {
+public class TinyImagePlugin extends BasePlugin {
 
     private final SchemeManager schemeManager;
 
@@ -35,24 +25,20 @@ public class TinyimagePlugin extends BasePlugin {
 
     private final AttachmentAutoCompressionTrigger autoCompressionTrigger;
 
-    private final OriginalBackupStore originalBackupStore;
-
-    public TinyimagePlugin(
+    public TinyImagePlugin(
             PluginContext pluginContext,
             SchemeManager schemeManager,
             CompressionJobService compressionJobService,
-            AttachmentAutoCompressionTrigger autoCompressionTrigger,
-            OriginalBackupStore originalBackupStore) {
+            AttachmentAutoCompressionTrigger autoCompressionTrigger) {
         super(pluginContext);
         this.schemeManager = schemeManager;
         this.compressionJobService = compressionJobService;
         this.autoCompressionTrigger = autoCompressionTrigger;
-        this.originalBackupStore = originalBackupStore;
     }
 
     @Override
     public void start() {
-        schemeManager.register(CompressionRecord.class, TinyimagePlugin::configureCompressionRecordIndexes);
+        schemeManager.register(CompressionRecord.class, TinyImagePlugin::configureCompressionRecordIndexes);
         compressionJobService.start();
         autoCompressionTrigger.start();
         log.info("TinyImage plugin started");
@@ -68,12 +54,7 @@ public class TinyimagePlugin extends BasePlugin {
 
     @Override
     public void delete() {
-        try {
-            originalBackupStore.deleteAll().block();
-        } catch (RuntimeException error) {
-            log.warn("Failed to clean up TinyImage recycle bin during plugin deletion: {}", error.getMessage());
-        }
-        log.info("TinyImage plugin deleted");
+        log.info("TinyImage plugin deleted (preserving compression history and recycle bin backups)");
     }
 
     static void configureCompressionRecordIndexes(IndexSpecs<CompressionRecord> indexSpecs) {
@@ -100,10 +81,6 @@ public class TinyimagePlugin extends BasePlugin {
                         record -> record.getSpec() == null || record.getSpec().getStatus() == null
                                 ? null
                                 : record.getSpec().getStatus().name().toLowerCase(Locale.ROOT)));
-        indexSpecs.add(IndexSpecs.<CompressionRecord, String>single(CompressionRecord.INDEX_USAGE_MONTH, String.class)
-                .nullable(true)
-                .indexFunc(record ->
-                        record.getSpec() == null ? null : record.getSpec().getUsageMonth()));
         indexSpecs.add(IndexSpecs.<CompressionRecord, Instant>single(CompressionRecord.INDEX_SORT_TIME, Instant.class)
                 .nullable(true)
                 .indexFunc(CompressionRecord::resolveSortTime));

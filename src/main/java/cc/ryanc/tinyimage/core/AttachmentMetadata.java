@@ -173,20 +173,6 @@ public final class AttachmentMetadata {
         clearTinyImageAnnotations(attachment);
     }
 
-    public static void clear(Attachment attachment) {
-        if (attachment == null || attachment.getMetadata() == null) {
-            return;
-        }
-        if (attachment.getMetadata().getLabels() != null) {
-            var labels = mutableLabels(attachment);
-            labels.remove(STATUS);
-            labels.remove(PROVIDER);
-            labels.remove(RESIZED);
-            attachment.getMetadata().setLabels(labels);
-        }
-        clearTinyImageAnnotations(attachment);
-    }
-
     private static void clearTinyImageAnnotations(Attachment attachment) {
         if (attachment == null
                 || attachment.getMetadata() == null

@@ -188,6 +188,18 @@ export function formatFullDateTime(value?: string | null): string {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
+export function appendCacheVersion(url: string, timestamp?: string | null): string {
+  if (!url || !timestamp) {
+    return url
+  }
+  const parsed = Date.parse(timestamp)
+  if (Number.isNaN(parsed)) {
+    return url
+  }
+  const separator = url.includes('?') ? '&' : '?'
+  return `${url}${separator}v=${parsed}`
+}
+
 export function dimensionsLabel(width?: number | null, height?: number | null): string {
   if (!width || !height) {
     return ''
@@ -294,10 +306,7 @@ export function watchCompressionCompletion(queryClient: QueryClient): void {
     activeWatchTimer = null
     attempts += 1
     try {
-      const { data: stats } = await tinyImageConsoleApi.getTinyImageStats(
-        { limit: 0 },
-        { mute: true },
-      )
+      const { data: stats } = await tinyImageConsoleApi.getTinyImageStats({ mute: true })
       if (token !== activeWatchToken) {
         return
       }

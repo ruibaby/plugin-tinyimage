@@ -83,28 +83,6 @@ class AttachmentMetadataTest {
     }
 
     @Test
-    void clearRemovesAllTinyImageLabelsAndAnnotations() {
-        var attachment = attachment();
-        attachment.getMetadata().getLabels().put("custom", "yes");
-        attachment.getMetadata().getAnnotations().put("storage.halo.run/local-relative-path", "images/a.png");
-        AttachmentMetadata.markCompressed(attachment, "tinypng", 1000, 250, Instant.now(), true);
-
-        AttachmentMetadata.clear(attachment);
-
-        assertThat(attachment.getMetadata().getLabels())
-                .containsEntry("custom", "yes")
-                .doesNotContainKeys(AttachmentMetadata.STATUS, AttachmentMetadata.PROVIDER, AttachmentMetadata.RESIZED);
-        assertThat(attachment.getMetadata().getAnnotations())
-                .containsEntry("storage.halo.run/local-relative-path", "images/a.png")
-                .doesNotContainKeys(
-                        AttachmentMetadata.ORIGINAL_SIZE,
-                        AttachmentMetadata.SAVED_BYTES,
-                        AttachmentMetadata.COMPRESSED_AT,
-                        AttachmentMetadata.ERROR_CODE,
-                        AttachmentMetadata.ERROR_MESSAGE);
-    }
-
-    @Test
     void sanitizeMessageNormalizesLineBreaksAndLimitsLength() {
         assertThat(AttachmentMetadata.sanitizeMessage(" a\r\n\tb ")).isEqualTo("a b");
         assertThat(AttachmentMetadata.sanitizeMessage("x".repeat(400))).hasSize(240);
