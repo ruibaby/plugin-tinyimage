@@ -32,11 +32,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
-      - name: Install UI dependencies & lint
+      - name: Install UI dependencies, lint & format check
         working-directory: ui
         run: |
           pnpm install --frozen-lockfile
           pnpm run lint
+          pnpm run format:check
 
       - name: Build & verify plugin JAR
         uses: gradle/actions/setup-gradle@v4

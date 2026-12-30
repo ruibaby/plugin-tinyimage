@@ -8,7 +8,7 @@ import {
   type TinyImageStats,
   type TrashActionResponse,
 } from '@/api/tinyimage'
-import TinyImageOverview from '@/views/TinyImageOverview.vue'
+import TinyImageOverview from '@/views/TinyImageOverview.tsx'
 import { Dialog, Toast } from '@halo-dev/components'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -93,20 +93,21 @@ vi.mock('@halo-dev/components', async () => {
         h(
           'div',
           { role: 'tablist', 'aria-label': props.ariaLabel },
-          (props.options || []).map((opt: { value: string; label?: string; badge?: string | number }) =>
-            h(
-              'button',
-              {
-                type: 'button',
-                role: 'tab',
-                'aria-selected': props.modelValue === opt.value,
-                onClick: () => {
-                  emit('update:modelValue', opt.value)
-                  emit('change', opt.value)
+          (props.options || []).map(
+            (opt: { value: string; label?: string; badge?: string | number }) =>
+              h(
+                'button',
+                {
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': props.modelValue === opt.value,
+                  onClick: () => {
+                    emit('update:modelValue', opt.value)
+                    emit('change', opt.value)
+                  },
                 },
-              },
-              [opt.label, opt.badge != null ? h('span', String(opt.badge)) : null],
-            ),
+                [opt.label, opt.badge != null ? h('span', String(opt.badge)) : null],
+              ),
           ),
         )
     },
@@ -370,6 +371,8 @@ describe('TinyImageOverview', () => {
     expect(wrapper.text()).toContain('回收站保留 30 天')
     expect(wrapper.text()).toContain('排除策略 1')
     expect(wrapper.text()).toContain('排除分组 2')
+    expect(wrapper.find('.ti-quota-meta').text()).toContain('/ 500 次')
+    expect(wrapper.find('[aria-label="月度压缩额度"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('hero.png')
     expect(wrapper.text()).toContain('已缩放')
     expect(wrapper.text()).toContain('broken.jpg')
@@ -413,6 +416,58 @@ describe('TinyImageOverview', () => {
       compressAttachmentsRequest: { attachmentNames: ['att-2'] },
     })
     expect(Toast.success).toHaveBeenCalled()
+  })
+
+  it('disables other row actions while one action is in flight', async () => {
+    let resolveRequest: (value: AxiosResponse<CompressAttachmentsResponse>) => void = () => {}
+    const pending = new Promise<AxiosResponse<CompressAttachmentsResponse>>((resolve) => {
+      resolveRequest = resolve
+    })
+    vi.spyOn(tinyImageConsoleApi, 'compressTinyImageAttachments').mockReturnValue(pending)
+
+    const { wrapper } = await mountOverview()
+    const retryButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '重试')
+    expect(retryButton).toBeDefined()
+    await retryButton!.trigger('click')
+    await flushPromises()
+
+    const restoreButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '恢复原图')
+    expect(restoreButton).toBeDefined()
+    expect(restoreButton!.attributes('disabled')).toBeDefined()
+
+    resolveRequest(
+      ok<CompressAttachmentsResponse>({
+        scanAll: false,
+        total: 1,
+        queued: 1,
+        skipped: 0,
+        unsupported: 0,
+        notFound: 0,
+      }),
+    )
+    await flushPromises()
+  })
+
+  it('hides the quota progress bar without stray text when monthlyQuotaLimit is 0', async () => {
+    const { wrapper } = await mountOverview(
+      makeStats({ monthUsageCount: 18, monthlyQuotaLimit: 0 }),
+    )
+
+    const quotaMeta = wrapper.find('.ti-quota-meta')
+    expect(quotaMeta.exists()).toBe(true)
+    expect(quotaMeta.text()).toContain('18 次')
+    expect(quotaMeta.text()).toContain('不设上限')
+    expect(quotaMeta.text()).not.toContain('/')
+    expect(wrapper.find('[aria-label="月度压缩额度"]').exists()).toBe(false)
+
+    const parent = quotaMeta.element.parentElement!
+    const children = Array.from(parent.childNodes)
+    const trailingText = children
+      .slice(children.indexOf(quotaMeta.element) + 1)
+      .map((node) => node.textContent ?? '')
+      .join('')
+      .trim()
+    expect(trailingText).toBe('')
   })
 
   it('asks for confirmation before scanning all unprocessed attachments', async () => {
@@ -459,14 +514,12 @@ describe('TinyImageOverview', () => {
   })
 
   it('shows halt alert and inline progress status with cancel queue action when processing', async () => {
-    const cancelSpy = vi
-      .spyOn(tinyImageConsoleApi, 'cancelTinyImageJobs')
-      .mockResolvedValue(
-        ok<CancelJobsResponse>({
-          cancelled: 5,
-          running: 1,
-        }),
-      )
+    const cancelSpy = vi.spyOn(tinyImageConsoleApi, 'cancelTinyImageJobs').mockResolvedValue(
+      ok<CancelJobsResponse>({
+        cancelled: 5,
+        running: 1,
+      }),
+    )
     const { wrapper } = await mountOverview(
       makeStats({
         processingCount: 6,
@@ -523,7 +576,7 @@ describe('TinyImageOverview', () => {
       }),
     )
 
-    const { wrapper } = await mountOverview()
+    const { wrapper, router } = await mountOverview()
 
     const trashTab = wrapper
       .findAll('button[role="tab"]')
@@ -531,6 +584,7 @@ describe('TinyImageOverview', () => {
     expect(trashTab).toBeDefined()
     await trashTab!.trigger('click')
     await flushPromises()
+    expect(router.currentRoute.value.query.view).toBe('trash')
 
     expect(wrapper.text()).toContain('当前保留 2 张原图备份')
     expect(wrapper.text()).toContain('hero.png')

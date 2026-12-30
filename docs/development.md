@@ -39,8 +39,8 @@ tinyimage:
 # 后端格式化检查、单测与完整打包（含前端构建）
 ./gradlew spotlessCheck check build
 
-# 前端类型检查、单测与代码检查
-cd ui && pnpm run type-check && pnpm run test:unit && pnpm run lint
+# 前端类型检查、单测、代码检查与格式检查
+cd ui && pnpm run type-check && pnpm run test:unit && pnpm run lint && pnpm run format:check
 ```
 
 构建产物位于 `build/libs/plugin-tinyimage-*.jar`，其中已包含编译后的 ESM 前端资源。

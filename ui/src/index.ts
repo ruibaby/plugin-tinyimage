@@ -3,9 +3,9 @@ import type { Attachment } from '@halo-dev/api-client'
 import { markRaw } from 'vue'
 import type { Ref } from 'vue'
 import RiImageEditLine from '~icons/ri/image-edit-line'
-import AttachmentBatchCompressOperation from './components/AttachmentBatchCompressOperation.vue'
-import AttachmentCompressOperation from './components/AttachmentCompressOperation.vue'
-import AttachmentViewCompressionOperation from './components/AttachmentViewCompressionOperation.vue'
+import AttachmentBatchCompressOperation from './components/AttachmentBatchCompressOperation.tsx'
+import AttachmentCompressOperation from './components/AttachmentCompressOperation.tsx'
+import AttachmentViewCompressionOperation from './components/AttachmentViewCompressionOperation.tsx'
 import './styles/tinyimage.css'
 import {
   attachmentTinyImageStatus,
@@ -21,7 +21,7 @@ export default definePlugin({
       route: {
         path: 'tinyimage',
         name: 'TinyImageOverview',
-        component: () => import('./views/TinyImageOverview.vue'),
+        component: () => import('./views/TinyImageOverview.tsx'),
         meta: {
           title: 'TinyImage 图片压缩',
           description: '基于 TinyPNG 为本地附件库提供图片自动压缩、批量优化与原图回收站恢复能力',
