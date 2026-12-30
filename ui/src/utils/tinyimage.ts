@@ -31,10 +31,6 @@ export function updateSupportedMediaTypes(mediaTypes?: string[] | null): void {
   )
 }
 
-export function getSupportedMediaTypes(): string[] {
-  return Array.from(activeSupportedMediaTypes)
-}
-
 export function isSupportedImageType(mediaType?: string | null): boolean {
   return activeSupportedMediaTypes.has(normalizeMediaType(mediaType))
 }

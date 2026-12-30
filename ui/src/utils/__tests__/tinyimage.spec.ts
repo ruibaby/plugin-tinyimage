@@ -159,9 +159,7 @@ describe('tinyimage utils', () => {
       isAxiosError: true,
       response: { status: 401 },
     })
-    const fetchSpy = vi
-      .spyOn(tinyImageConsoleApi, 'getTinyImageStats')
-      .mockRejectedValue(authError)
+    const fetchSpy = vi.spyOn(tinyImageConsoleApi, 'getTinyImageStats').mockRejectedValue(authError)
     const queryClient = {
       invalidateQueries: vi.fn<() => Promise<void>>(),
     } as unknown as QueryClient
